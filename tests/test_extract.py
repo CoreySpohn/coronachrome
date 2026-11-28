@@ -135,11 +135,7 @@ def test_lstsq_robust_to_operator_scale():
     """
     r, n_bands = _renderer()
     s = 1e-6  # shrink the operator so the un-equilibrated normal eigenvalues ~ s^2
-    rs = eqx.tree_at(
-        lambda m: (m.ir.det_vals, m.H_mono.data),
-        r,
-        (r.ir.det_vals * s, r.H_mono.data * s),
-    )
+    rs = eqx.tree_at(lambda m: m.ir.det_vals, r, r.ir.det_vals * s)
     z_true = jax.random.uniform(jax.random.PRNGKey(7), (rs.ir.n_channels, n_bands))
     detector = (rs.H_mono @ z_true.reshape(-1)).reshape(rs.ir.det_shape)
     # Data is ~s here, so converge on the relative tolerance only (atol=0).

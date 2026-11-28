@@ -58,16 +58,20 @@ class IFSRenderer(eqx.Module):
     """Sparse band-integrated renderer; detector and cube outputs are Images."""
 
     ir: SpatialChannelIR
-    H_mono: BCOO
 
-    def __init__(self, ir):
-        """Compile dispersion footprints into H_mono."""
-        self.ir = ir
+    @property
+    def H_mono(self) -> BCOO:
+        """Forward dispersion operator as a sparse matrix view of ``ir.det_vals``.
+
+        The values live once, in ``ir.det_vals``; this view is rebuilt on each
+        access, so a fit that frees ``ir.det_vals`` reaches the matrix.
+        """
+        ir = self.ir
         ncw = ir.n_channels * ir.n_bands
         n_psf = ir.det_rows.shape[2]
         cols = jnp.repeat(jnp.arange(ncw), n_psf)
         indices = jnp.stack([ir.det_rows.ravel(), cols], axis=1)
-        self.H_mono = BCOO(
+        return BCOO(
             (ir.det_vals.ravel(), indices),
             shape=(ir.det_shape[0] * ir.det_shape[1], ncw),
         )

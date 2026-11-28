@@ -2,6 +2,7 @@
 
 from itertools import pairwise
 
+import equinox as eqx
 import ineedvalidation as vv
 import jax
 import jax.numpy as jnp
@@ -143,6 +144,44 @@ def test_forward_is_differentiable():
     g = jax.grad(misfit)(cube0)
     assert g.shape == cube0.shape
     assert float(jnp.linalg.norm(g)) > 0.0
+
+
+def test_det_vals_is_the_only_values_leaf():
+    """The dispersion values exist once: the renderer pytree adds no second copy."""
+    r, ir, _fp, _n_bands = _renderer()
+    ir_leaves = jax.tree_util.tree_leaves(ir)
+    leaves = jax.tree_util.tree_leaves(r)
+    assert len(leaves) == len(ir_leaves)
+    assert sum(leaf is ir.det_vals for leaf in leaves) == 1
+    paths = [jax.tree_util.keystr(k) for k, _ in jax.tree_util.tree_leaves_with_path(r)]
+    assert not any("H_mono" in p for p in paths)
+    assert jnp.array_equal(r.H_mono.data, ir.det_vals.ravel())
+
+
+@pytest.mark.float64_only(reason="central difference needs float64")
+def test_freeing_det_vals_moves_image_and_gradient():
+    """Scaling the one values leaf scales the image; its gradient is checked."""
+    r, ir, fp, n_bands = _renderer()
+    cube = jnp.linspace(0.25, 1.0, n_bands * fp[0] * fp[1]).reshape(n_bands, *fp)
+    image = focal_image(cube, ir.fp_grid)
+    target = jnp.ones(ir.det_shape)
+
+    def render(s):
+        rs = eqx.tree_at(lambda m: m.ir.det_vals, r, ir.det_vals * s)
+        return rs.forward_spmv(image).data
+
+    base = render(1.0)
+    assert jnp.allclose(render(2.0), 2.0 * base, rtol=1e-12)
+    assert not jnp.allclose(render(1.5), base)
+
+    def misfit(s):
+        return jnp.sum((render(s) - target) ** 2)
+
+    h = 1e-6
+    central = (misfit(1.0 + h) - misfit(1.0 - h)) / (2 * h)
+    grad = jax.grad(misfit)(1.0)
+    assert float(grad) != 0.0
+    assert jnp.allclose(grad, central, rtol=1e-6)
 
 
 @vv.case("ifs-geometry", "code-verification")

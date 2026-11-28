@@ -1,8 +1,8 @@
 """Spectral extraction from a dispersed IFS detector image.
 
-Inverts the dispersion operator H_mono (detector -> per-lenslet spectra
-z, shape (n_channels, n_bands)). Linear tier: a matched filter, a noise-weighted
-least-squares solve (a lineax conjugate-gradient solve on the normal
+Inverts the dispersion operator H_mono (a matrix view of ir.det_vals; detector ->
+per-lenslet spectra z, shape (n_channels, n_bands)). Linear tier: a matched filter,
+a noise-weighted least-squares solve (a lineax conjugate-gradient solve on the normal
 equations, matrix-free, with stable gradients), and the
 GLS covariance of that solve for per-wavelength error bars. The regularized
 positivity + total-variation extractor is a possible extension.
@@ -170,7 +170,7 @@ def _equilibration(renderer, weights):
     ir = renderer.ir
     n_det = renderer.H_mono.shape[0]
     if weights is None:
-        w = jnp.ones(n_det, dtype=renderer.H_mono.data.dtype)
+        w = jnp.ones(n_det, dtype=renderer.ir.det_vals.dtype)
     else:
         w = jnp.asarray(_weight_data(renderer, weights)).reshape(-1)
     tap_weights = w[ir.det_rows]
@@ -301,7 +301,7 @@ def spectrum_covariance(renderer, weights=None, channels=None, rtol=1e-6, atol=1
     Raises:
         PrecisionError: x64 is unavailable or the dispersion operator is narrow.
     """
-    require_float64("spectrum_covariance", renderer.H_mono.data)
+    require_float64("spectrum_covariance", renderer.ir.det_vals)
     ir = renderer.ir
     n_bands = ir.n_bands
     ncw = ir.n_channels * n_bands
@@ -481,7 +481,7 @@ def marginal_covariance(
     Raises:
         PrecisionError: x64 is unavailable or the dispersion operator is narrow.
     """
-    require_float64("marginal_covariance", renderer.H_mono.data)
+    require_float64("marginal_covariance", renderer.ir.det_vals)
     if nuisance is None:
         return jnp.linalg.inv(_basis_fisher(renderer, jnp.asarray(science), weights))
     f_ss, f_sn, f_nn = _split_fisher(renderer, science, nuisance, weights)
@@ -521,7 +521,7 @@ def unmodeled_covariance(renderer, science, nuisance, weights=None, nuisance_cov
     Raises:
         PrecisionError: x64 is unavailable or the dispersion operator is narrow.
     """
-    require_float64("unmodeled_covariance", renderer.H_mono.data)
+    require_float64("unmodeled_covariance", renderer.ir.det_vals)
     f_ss, f_sn, _ = _split_fisher(renderer, science, nuisance, weights)
     prior_cov = _prior_covariance(nuisance_cov, f_ss.dtype)
     conditional = jnp.linalg.inv(f_ss)
@@ -540,7 +540,7 @@ def spectrum_errorbars(renderer, weights=None, channels=None, rtol=1e-6, atol=1e
     Raises:
         PrecisionError: x64 is unavailable or the dispersion operator is narrow.
     """
-    require_float64("spectrum_errorbars", renderer.H_mono.data)
+    require_float64("spectrum_errorbars", renderer.ir.det_vals)
     cov = spectrum_covariance(
         renderer, weights=weights, channels=channels, rtol=rtol, atol=atol
     )

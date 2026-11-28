@@ -65,7 +65,7 @@ problem in full.)
 The two codes share this operator structure; their discretizations differ. CRISPY assembles and applies $H$
 implicitly, rebuilding the placed PSFlets inside the per-lenslet loop on every call.
 coronachrome assembles $H$ once, offline, into the Spatial Channel IR and a sparse
-`H_mono` matrix (`build_ir`), and then applies it as a single matvec (`forward_spmv`).
+`H_mono` matrix view of `ir.det_vals` (`build_ir`), and then applies it as a single matvec (`forward_spmv`).
 The `rebinDetector` step is not separate in coronachrome; the detector-pixel weights
 are baked into the footprint of $H$. Extraction matches the same way: CRISPY's
 `lstsqExtract` is least squares against the PSFlet basis, which is the least-squares
