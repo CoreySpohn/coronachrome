@@ -56,7 +56,7 @@ Each cube has one fixed angular grid and retains its `SkyOrientation`.
 
 ## Spectral channels
 
-`Band(low_nm, high_nm).channels(n, "log")` returns `Band` intervals with shared
+`Band(low_nm, high_nm).split(n, "log")` returns `Band` intervals with shared
 log-spaced edges, including both outer endpoints. Each channel's
 `Band.geometric_center_nm` is its reference wavelength in nm;
 `Band.center_nm` is the arithmetic centre.

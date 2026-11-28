@@ -59,5 +59,5 @@ def spectral_grid(resolving_power, low_nm, high_nm, oversample=1):
     if oversample < 1:
         raise ValueError("oversample must be positive")
     n = n_nyquist_channels(resolving_power, low_nm, high_nm)
-    base = Band(low_nm, high_nm).channels(n, "log")
-    return tuple(sub for band in base for sub in band.channels(oversample, "log"))
+    base = Band(low_nm, high_nm).split(n, "log")
+    return tuple(sub for band in base for sub in band.split(oversample, "log"))

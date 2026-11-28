@@ -3,6 +3,7 @@
 from contextlib import nullcontext
 
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -296,6 +297,23 @@ def test_build_ir_returns_ir_with_expected_shapes():
     assert ir.det_rows.shape[:2] == (36, 3)
     assert ir.fp_grid == sky_grid((32, 32))
     assert ir.detector_grid.unit == "meter"
+
+
+def test_ir_records_the_full_quadrature_digest():
+    """Fails if the IR keeps a short or layout-only identity of its rule.
+
+    The reference rule is built independently from the same bands and throughput
+    model. A different node order has the same bands, so the recorded digest must
+    tell the two operators apart.
+    """
+    model = _disp()
+    bands = bands_at([640, 660, 680])
+    ir = _build(model, quadrature_order=4)
+    other = _build(model, quadrature_order=5)
+    with jax.enable_x64():  # precision-ok: the build reads its rule at host precision
+        rule = Quadrature.build(bands, model.throughput_element, order=4)
+    assert ir.quadrature_digest == rule.digest and len(ir.quadrature_digest) == 64
+    assert other.quadrature_digest != ir.quadrature_digest
 
 
 def _footprint_sum_roundoff(ir, expected, *, n_nodes=5):

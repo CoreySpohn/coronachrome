@@ -10,7 +10,13 @@ from coronachrome.grids import LensletLayout
 
 
 class SpatialChannelIR(eqx.Module):
-    """Band-integrated dispersion operator with static sampling geometry."""
+    """Band-integrated dispersion operator with static sampling geometry.
+
+    ``quadrature_digest`` is the full 64-hex ``Quadrature.digest`` of the rule
+    the operator was integrated with, recorded at build. Compare it with the
+    digest of any rule a caller supplies; equal bands alone do not make two
+    rules the same.
+    """
 
     det_rows: Array = eqx.field(converter=jnp.asarray)
     det_vals: Array = eqx.field(converter=jnp.asarray)
@@ -23,6 +29,7 @@ class SpatialChannelIR(eqx.Module):
     collection_grids: tuple[PixelGrid, ...] = eqx.field(static=True)
 
     collection_overlap: CellOverlap
+    quadrature_digest: str = eqx.field(static=True)
 
     @property
     def n_channels(self):
@@ -57,6 +64,13 @@ class SpatialChannelIR(eqx.Module):
 
     def __check_init__(self):
         """Reject inconsistent footprints and image geometry."""
+        digest = self.quadrature_digest
+        if not (
+            isinstance(digest, str)
+            and len(digest) == 64
+            and set(digest) <= set("0123456789abcdef")
+        ):
+            raise ValueError("quadrature_digest must be a 64-hex Quadrature.digest")
         if not self.bands or not all(isinstance(b, Band) for b in self.bands):
             raise ValueError("bands must be a nonempty sequence of Band")
         if self.det_rows.shape != self.det_vals.shape or self.det_rows.ndim != 3:

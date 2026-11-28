@@ -27,6 +27,7 @@ def _ir(overlap=None):
         layout,
         (grid,),
         footprint_overlap(sky_grid((16, 16)), (grid,)) if overlap is None else overlap,
+        "0" * 64,
     )
 
 
@@ -35,6 +36,12 @@ def test_constructs():
     ir = _ir()
     assert ir.n_channels == 4 and ir.n_bands == 1
     assert ir.det_shape == (32, 32)
+
+
+def test_rejects_short_quadrature_digest():
+    """A 16-hex layout digest is not the identity of the integrated rule."""
+    with pytest.raises(ValueError, match="quadrature_digest"):
+        replace(_ir(), quadrature_digest="0" * 16)
 
 
 def test_rejects_mismatched_spatial():

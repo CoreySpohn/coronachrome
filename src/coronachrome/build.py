@@ -397,6 +397,7 @@ def _(
             _validate_pack_for_band(pack, bands, half)
             models.append(pack)
         quadrature = Quadrature.build(bands, *models, order=quadrature_order)
+        quadrature_digest = quadrature.digest
         nodes = np.asarray(quadrature.nodes_nm).ravel()
         centers = [band.geometric_center_nm for band in bands]
         waves = np.concatenate((centers, nodes))
@@ -491,6 +492,7 @@ def _(
         layout=layout,
         collection_grids=collection_grids,
         collection_overlap=collection_overlap,
+        quadrature_digest=quadrature_digest,
         detector_grid=PixelGrid.regular(
             disperser.detector_shape, disperser.pixsize_m, "meter"
         ),

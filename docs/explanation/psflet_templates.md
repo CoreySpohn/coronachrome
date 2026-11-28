@@ -163,7 +163,7 @@ disperser = LensletDisperser(
     psflet_kind="template",
     detector_shape=(96, 96),
 )
-bands = Band(600.0, 720.0).channels(6, "log")
+bands = Band(600.0, 720.0).split(6, "log")
 fp_grid = PixelGrid.regular((40, 40), 0.005, "arcsec")
 ir = build_ir(disperser, bands, fp_grid, psflet_pack=pack)
 lam = jnp.asarray([band.geometric_center_nm for band in bands])
