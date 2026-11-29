@@ -14,7 +14,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.leaves import canonical, is_traced
-from hwoutils.precision import like
+from hwoutils.precision import host_build, like
 from hwoutils.radial import get_center
 from optixstuff.disperser import LensletDisperser
 from optixstuff.grids import PixelGrid, footprint_overlap
@@ -387,10 +387,12 @@ def _(
         1.0,
     )
     sky_pitch, angle = float(disperser.sky_pitch_arcsec), float(disperser.angle_rad)
-    pack = None
+
     # The upstream builders and disperser evaluators return JAX arrays. Read
     # them at host precision before choosing support or differencing offsets.
-    with jax.enable_x64():  # precision-ok: concrete host-only IR setup
+    # The product is float64 host data; every consumer below narrows it.
+    def host_parts(disperser, psflet_pack):
+        pack = None
         models = [disperser.throughput_element]
         if disperser.psflet_kind == "template":
             pack = _resolve_psflet_pack(disperser, psflet_pack)
@@ -417,6 +419,41 @@ def _(
             sky_pitch, angle, fp_grid.orientation
         )
         overlap = footprint_overlap(fp_grid, collection_grids)
+        return (
+            pack,
+            quadrature,
+            quadrature_digest,
+            nodes,
+            xc,
+            yc,
+            field_idx,
+            throughput,
+            cx,
+            cy,
+            lenslet_grid,
+            lenslet_indices,
+            collection_grids,
+            overlap,
+        )
+
+    (
+        pack,
+        quadrature,
+        quadrature_digest,
+        nodes,
+        xc,
+        yc,
+        field_idx,
+        throughput,
+        cx,
+        cy,
+        lenslet_grid,
+        lenslet_indices,
+        collection_grids,
+        overlap,
+    ) = host_build(
+        host_parts, disperser, psflet_pack, dtype=np.float64, what="build_ir"
+    )
 
     collection_overlap = canonical(overlap, precision=dtype)
     fp_px_per_lenslet = sky_pitch / fp_grid.pixel_area**0.5
