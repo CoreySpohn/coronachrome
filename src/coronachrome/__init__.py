@@ -14,6 +14,7 @@ from coronachrome.extract import (
 )
 from coronachrome.grids import LensletLayout
 from coronachrome.ir import SpatialChannelIR
+from coronachrome.observe import observe
 from coronachrome.render import IFSRenderer, spatial_sample
 from coronachrome.spectral import (
     n_nyquist_channels,
@@ -37,6 +38,7 @@ __all__ = [
     "marginal_covariance",
     "matched_filter",
     "n_nyquist_channels",
+    "observe",
     "spatial_sample",
     "spectral_grid",
     "spectrum_covariance",
