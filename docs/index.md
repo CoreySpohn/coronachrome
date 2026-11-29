@@ -90,6 +90,7 @@ three axes:
 :caption: Explanation
 :hidden:
 
+migration
 explanation/model
 explanation/lenslet_geometry
 explanation/sampling_contracts

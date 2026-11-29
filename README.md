@@ -114,6 +114,9 @@ Full documentation, including the mathematical formulation, the sampling
 contracts, the PSFlet template pack format, and the CRISPY heritage mapping,
 lives at [coronachrome.readthedocs.io](https://coronachrome.readthedocs.io).
 
+Upgrading from 2.x is covered in
+[Moving from 2.x](https://coronachrome.readthedocs.io/en/latest/migration.html).
+
 ## Heritage and roadmap
 
 coronachrome is a JAX reimplementation of the forward model in
