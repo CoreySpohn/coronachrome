@@ -46,7 +46,7 @@ def observe(renderer, cube, detector, exposure, *, key=None) -> ExposureData:
     Raises:
         ValueError: If the exposure commands more than one band or has no plan,
             the IR bands do not tile the commanded band, or the cube is not an
-            electron-rate Image.
+            integral electron-rate Image.
     """
     if len(exposure.bands) != 1:
         raise ValueError(
@@ -55,15 +55,22 @@ def observe(renderer, cube, detector, exposure, *, key=None) -> ExposureData:
         )
     if exposure.plan is None:
         raise ValueError("observe needs an exposure with a frame plan")
-    if cube.quantity not in _RATE_QUANTITIES:
-        raise ValueError(f"cube must be an electron rate, got {cube.quantity!r}")
+    if cube.quantity not in _RATE_QUANTITIES or cube.measure != Measure.integral():
+        raise ValueError(
+            "cube must be an integral electron rate (e/s per cell, not per nm), "
+            f"got {cube.quantity!r} as {cube.measure}"
+        )
     require_tiling(exposure.bands, renderer.ir.bands)
     plane = renderer.forward_spmv(cube).data
+    # The sources are not separable after dispersion: the planet slot holds the
+    # total of all of them.
     rates = Rates(exposure.bands, "electron", planet=plane[None])
     mean, variance = detector_statistics(renderer, detector, rates, exposure.plan)
     counts = mean.data
     if key is not None:
-        counts = detector.draw(key, rates, exposure.plan)[0]
+        # An ideal detector draws integer counts; ExposureData with a variance
+        # takes floating values.
+        counts = detector.draw(key, rates, exposure.plan)[0].astype(counts.dtype)
     image = Image(
         counts[None],
         renderer.ir.detector_grid,
