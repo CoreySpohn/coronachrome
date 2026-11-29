@@ -14,7 +14,7 @@ from coronachrome.extract import (
 )
 from coronachrome.grids import LensletLayout
 from coronachrome.ir import SpatialChannelIR
-from coronachrome.observe import observe
+from coronachrome.observation import observe
 from coronachrome.render import IFSRenderer, spatial_sample
 from coronachrome.spectral import (
     n_nyquist_channels,
