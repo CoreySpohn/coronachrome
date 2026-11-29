@@ -3,13 +3,13 @@
 from contextlib import nullcontext
 
 import equinox as eqx
-import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 from conftest import bands_at, focal_image, sky_grid
 from hwoutils.leaves import canonical
 from hwoutils.numerics import roundoff, sum_roundoff
+from hwoutils.precision import host_build
 from hwoutils.testing import assert_precision_closed, precision_pair, ulps
 from optixstuff import TransmissiveElement
 from optixstuff.disperser import LensletDisperser
@@ -310,8 +310,9 @@ def test_ir_records_the_full_quadrature_digest():
     bands = bands_at([640, 660, 680])
     ir = _build(model, quadrature_order=4)
     other = _build(model, quadrature_order=5)
-    with jax.enable_x64():  # precision-ok: the build reads its rule at host precision
-        rule = Quadrature.build(bands, model.throughput_element, order=4)
+    rule = host_build(
+        lambda b, t: Quadrature.build(b, t, order=4), bands, model.throughput_element
+    )
     assert ir.quadrature_digest == rule.digest and len(ir.quadrature_digest) == 64
     assert other.quadrature_digest != ir.quadrature_digest
 
