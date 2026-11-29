@@ -451,9 +451,7 @@ def _(
         lenslet_indices,
         collection_grids,
         overlap,
-    ) = host_build(
-        host_parts, disperser, psflet_pack, dtype=np.float64, what="build_ir"
-    )
+    ) = host_build(host_parts, disperser, psflet_pack, what="build_ir")
 
     collection_overlap = canonical(overlap, precision=dtype)
     fp_px_per_lenslet = sky_pitch / fp_grid.pixel_area**0.5
