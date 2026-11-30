@@ -1,4 +1,4 @@
-# Moving from 2.x
+# Moving from 2.0 to 3.0
 
 coronachrome 3.0 changes two things that a stored object or a hand-built intermediate
 representation can depend on.
@@ -17,11 +17,11 @@ representation can depend on.
 ## Before and after
 
 ```text
-# 2.x
+# 2.0
 leaves = renderer.H_mono.data
 ir = SpatialChannelIR(det_vals=..., ...)
 
-# 3.x
+# 3.0
 op = renderer.H_mono            # built from ir.det_vals on access
 ir = SpatialChannelIR(det_vals=..., ..., quadrature_digest=quadrature.digest)
 ```
