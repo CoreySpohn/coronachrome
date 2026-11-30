@@ -227,7 +227,7 @@ def test_drawn_cells_are_the_cells_the_operator_integrates(setup):
         )
         edge = xy[1] - xy[0]
         assert np.arctan2(edge[1], edge[0]) == pytest.approx(
-            disperser.angle_rad, abs=angle_tol, rel=0
+            float(disperser.angle_rad), abs=angle_tol, rel=0
         )
 
 
@@ -412,8 +412,8 @@ def test_update_moves_only_the_declared_artists(setup):
     # the box frames the 7 x 7 footprint window (half = 3) around the centroid
     assert box.get_width() == pytest.approx(7.0)
     assert box.get_height() == pytest.approx(7.0)
-    assert box.get_x() == pytest.approx(np.round(xc[ch, 3]) - 3.5)
-    assert box.get_y() == pytest.approx(np.round(yc[ch, 3]) - 3.5)
+    assert box.get_x() == pytest.approx(float(np.round(xc[ch, 3])) - 3.5)
+    assert box.get_y() == pytest.approx(float(np.round(yc[ch, 3])) - 3.5)
 
     after = _snapshot(result)
     assert np.array_equal(after["image"], before["image"])
