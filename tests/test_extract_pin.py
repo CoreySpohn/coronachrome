@@ -18,10 +18,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from conftest import focal_image
-from test_extract import _renderer
-from test_marginal import _blob, _nuisance_basis
-from test_marginal import _renderer as _marginal_renderer
+from conftest import focal_image, make_renderer
+from test_marginal import RENDERER, _blob, _nuisance_basis
 
 from coronachrome.extract import (
     amplitude_basis,
@@ -68,7 +66,7 @@ def _weights(renderer, seed):
 
 def _lstsq_case(removed=False, weighted=False, damping=0.0):
     def run():
-        r, _ = _renderer()
+        r, _ = make_renderer()
         r = _removed_column(r) if removed else r
         weights = _weights(r, 5) if weighted else None
         cube = lstsq(r, _detector(r, 4), weights=weights, damping=damping)
@@ -79,7 +77,7 @@ def _lstsq_case(removed=False, weighted=False, damping=0.0):
 
 def _covariance_case(removed=False, weighted=False, errorbars=False):
     def run():
-        r, _ = _renderer()
+        r, _ = make_renderer()
         r = _removed_column(r) if removed else r
         weights = _weights(r, 6) if weighted else None
         entry = spectrum_errorbars if errorbars else spectrum_covariance
@@ -90,7 +88,7 @@ def _covariance_case(removed=False, weighted=False, errorbars=False):
 
 def _marginal_case(kind):
     def run():
-        r, n_bands = _marginal_renderer()
+        r, n_bands = make_renderer(**RENDERER)
         template = _blob(r.ir.fp_shape, n_bands, (7.0, 9.0))
         science = amplitude_basis(focal_image(template, r.ir.fp_grid), r.ir)
         nuisance = _nuisance_basis(r, n_bands)

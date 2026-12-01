@@ -15,17 +15,20 @@ matrix of those basis functions, with the nuisance block marginalized. See
 :func:`marginal_covariance`.
 """
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import lineax as lx
 from hwoutils.numerics import COARSEST
 from hwoutils.precision import require_float64
-from jax import eval_shape
 from optixstuff.grids import Image
 
 from coronachrome.render import spatial_sample
 
 _MIN_COLUMN_NORM = jnp.finfo(COARSEST).tiny ** 0.5
+
+# Relative and absolute tolerance of every conjugate-gradient solve.
+_CG_TOL = 1e-6
 
 
 def detector_statistics(renderer, detector, electron_rates, plan):
@@ -157,6 +160,47 @@ def _supported(values, weights=None):
     return scale * jnp.sqrt(power) >= _MIN_COLUMN_NORM
 
 
+def _pixel_weights(renderer, weights):
+    """Flattened per-detector-pixel weights, uniform when none are given."""
+    if weights is None:
+        n_det = renderer.ir.det_shape[0] * renderer.ir.det_shape[1]
+        return jnp.ones(n_det, dtype=renderer.ir.det_vals.dtype)
+    return jnp.asarray(_weight_data(renderer, weights)).reshape(-1)
+
+
+def _equilibrated_normal(h, w, d, damping=0.0):
+    """Matrix-free equilibrated normal operator ``v -> D H^T W H D v + R v``.
+
+    ``R`` is the diagonal of the ridge: ``damping`` on a supported column and
+    one on a removed column (``d = 0``), which keeps the operator nonsingular
+    and solves that coefficient to zero.
+
+    Args:
+        h: Sparse dispersion operator ``H``.
+        w: Per-detector-pixel weights.
+        d: Column equilibration (ones for none).
+        damping: Tikhonov weight on the equilibrated coordinates.
+
+    Returns:
+        The function applying the symmetric positive-semidefinite operator.
+    """
+    ridge = jnp.where(d == 0, 1.0, damping).astype(d.dtype)
+
+    def apply(v):
+        return d * (h.T @ (w * (h @ (d * v)))) + ridge * v
+
+    return apply
+
+
+def _normal_operator(h, w, d, damping=0.0):
+    """The equilibrated normal operator as a tagged lineax operator."""
+    return lx.FunctionLinearOperator(
+        _equilibrated_normal(h, w, d, damping),
+        jax.ShapeDtypeStruct(d.shape, d.dtype),
+        tags=frozenset({lx.positive_semidefinite_tag, lx.symmetric_tag}),
+    )
+
+
 def _equilibration(renderer, weights):
     """Per-pixel weights ``w`` and weight-aware Jacobi equilibration ``d``.
 
@@ -168,11 +212,7 @@ def _equilibration(renderer, weights):
     below lineax's float32 breakdown safeguard and the solver returns NaN).
     """
     ir = renderer.ir
-    n_det = renderer.H_mono.shape[0]
-    if weights is None:
-        w = jnp.ones(n_det, dtype=renderer.ir.det_vals.dtype)
-    else:
-        w = jnp.asarray(_weight_data(renderer, weights)).reshape(-1)
+    w = _pixel_weights(renderer, weights)
     tap_weights = w[ir.det_rows]
     supported = _supported(ir.det_vals, tap_weights)
     scale = _column_scale(ir.det_vals * jnp.sqrt(tap_weights))
@@ -186,7 +226,7 @@ def _equilibration(renderer, weights):
     return w, d.reshape(-1)
 
 
-def lstsq(renderer, detector, weights=None, damping=0.0, rtol=1e-6, atol=1e-6):
+def lstsq(renderer, detector, weights=None, damping=0.0, rtol=_CG_TOL, atol=_CG_TOL):
     """Noise-weighted least-squares spectra via a lineax CG solve (matrix-free).
 
     Solves ``min_z || sqrt(w) * (H_mono z - y) ||^2 + damping * || z_eq ||^2``
@@ -226,40 +266,38 @@ def lstsq(renderer, detector, weights=None, damping=0.0, rtol=1e-6, atol=1e-6):
         Extracted Image on the lenslet sky grid, retaining detector.quantity.
     """
     ir = renderer.ir
-    ncw = ir.n_channels * ir.n_bands
-    h_mono = renderer.H_mono
     y = renderer._detector_data(detector).reshape(-1)
     w, d = _equilibration(renderer, weights)
-    sw = jnp.sqrt(w)
-    z_struct = eval_shape(lambda: jnp.zeros(ncw, dtype=y.dtype))
-    if damping > 0.0:
-        # Augment A -> [A; sqrt(damping) I], b -> [b; 0] so the solver handles the
-        # Tikhonov problem while keeping its (square-root) conditioning advantage
-        # over forming H^T W H explicitly.
-        sd = jnp.sqrt(jnp.asarray(damping, dtype=y.dtype))
-        operator = lx.FunctionLinearOperator(
-            lambda zp: jnp.concatenate([sw * (h_mono @ (d * zp)), sd * zp]), z_struct
-        )
-        rhs = jnp.concatenate([sw * y, jnp.zeros(ncw, dtype=y.dtype)])
-    else:
-        # A removed column (d = 0) gets an identity row so the system stays
-        # nonsingular and its coefficient solves to zero.
-        removed = d == 0
-        operator = lx.FunctionLinearOperator(
-            lambda zp: jnp.concatenate(
-                [sw * (h_mono @ (d * zp)), jnp.where(removed, zp, 0.0)]
-            ),
-            z_struct,
-        )
-        rhs = jnp.concatenate([sw * y, jnp.zeros(ncw, dtype=y.dtype)])
-    solver = lx.Normal(lx.CG(rtol=rtol, atol=atol))
-    sol = lx.linear_solve(operator, rhs, solver=solver)
+    z = _solve_weighted(
+        renderer.H_mono,
+        w,
+        d,
+        y,
+        jnp.asarray(damping, dtype=y.dtype),
+        jnp.asarray(rtol, dtype=y.dtype),
+        jnp.asarray(atol, dtype=y.dtype),
+    )
     return renderer.channel_cube(
-        (d * sol.value).reshape(ir.n_channels, ir.n_bands), detector.quantity
+        (d * z).reshape(ir.n_channels, ir.n_bands), detector.quantity
     )
 
 
-def spectrum_covariance(renderer, weights=None, channels=None, rtol=1e-6, atol=1e-6):
+@eqx.filter_jit
+def _solve_weighted(h, w, d, y, damping, rtol, atol):
+    """Equilibrated coefficients of the damped weighted least-squares problem.
+
+    Solves ``(D H^T W H D + R) z = D H^T W y`` by conjugate gradients. The
+    operator closes over the arrays, so the solve is compiled here, once per
+    shape, and a later call with other values reuses it.
+    """
+    operator = _normal_operator(h, w, d, damping)
+    rhs = d * (h.T @ (w * y))
+    return lx.linear_solve(operator, rhs, solver=lx.CG(rtol=rtol, atol=atol)).value
+
+
+def spectrum_covariance(
+    renderer, weights=None, channels=None, rtol=_CG_TOL, atol=_CG_TOL
+):
     """Per-channel GLS covariance blocks of the extracted spectrum.
 
     For each requested lenslet ``channel``, returns the ``(n_bands, n_bands)``
@@ -302,28 +340,28 @@ def spectrum_covariance(renderer, weights=None, channels=None, rtol=1e-6, atol=1
         PrecisionError: x64 is unavailable or the dispersion operator is narrow.
     """
     require_float64("spectrum_covariance", renderer.ir.det_vals)
-    ir = renderer.ir
-    n_bands = ir.n_bands
-    ncw = ir.n_channels * n_bands
     h_mono = renderer.H_mono
     dtype = h_mono.data.dtype
     w, d = _equilibration(renderer, weights)
-
-    removed = d == 0
-
-    def normal_mv(v):
-        # D H^T W H D v -- the equilibrated SPD normal operator; removed columns
-        # (d = 0) carry an identity row so the operator stays nonsingular.
-        return d * (h_mono.T @ (w * (h_mono @ (d * v)))) + jnp.where(removed, v, 0.0)
-
-    operator = lx.FunctionLinearOperator(
-        normal_mv,
-        eval_shape(lambda: jnp.zeros(ncw, dtype=dtype)),
-        tags=frozenset({lx.positive_semidefinite_tag, lx.symmetric_tag}),
+    return _covariance_blocks(
+        h_mono,
+        w,
+        d,
+        jnp.asarray(channels),
+        renderer.ir.n_bands,
+        jnp.asarray(rtol, dtype=dtype),
+        jnp.asarray(atol, dtype=dtype),
     )
 
+
+@eqx.filter_jit
+def _covariance_blocks(h, w, d, channels, n_bands, rtol, atol):
+    """GLS covariance blocks for the given channels, compiled once per shape."""
+    removed = d == 0
+    operator = _normal_operator(h, w, d)
+
     def solve_unit(col):
-        e = jnp.zeros(ncw, dtype=dtype).at[col].set(1.0)
+        e = jnp.zeros(d.shape, dtype=d.dtype).at[col].set(1.0)
         return lx.linear_solve(operator, e, solver=lx.CG(rtol=rtol, atol=atol)).value
 
     def block_for_channel(ch):
@@ -345,7 +383,7 @@ def spectrum_covariance(renderer, weights=None, channels=None, rtol=1e-6, atol=1
     # for one spaxel). lax.map compiles a single solve body and loops it, keeping
     # compilation O(1) and memory bounded, at the cost of running the solves
     # sequentially -- the right trade for an expensive, iterative body.
-    return jax.lax.map(block_for_channel, jnp.asarray(channels))
+    return jax.lax.map(block_for_channel, channels)
 
 
 def amplitude_basis(template, ir):
@@ -406,20 +444,18 @@ def _basis_fisher(renderer, cols, weights):
     ``lax.map`` for the same bounded-memory reason as
     :func:`spectrum_covariance`.
     """
-    h_mono = renderer.H_mono
-    n_det = h_mono.shape[0]
-    if weights is None:
-        w = jnp.ones(n_det, dtype=h_mono.data.dtype)
-    else:
-        w = jnp.asarray(_weight_data(renderer, weights)).reshape(-1)
+    w = _pixel_weights(renderer, weights)
     flat = jnp.asarray(cols).reshape(cols.shape[0], -1)  # (n_basis, ncw)
-
-    def normal_mv(v):
-        return h_mono.T @ (w * (h_mono @ v))
-
-    pushed = jax.lax.map(normal_mv, flat)  # (n_basis, ncw)
+    pushed = _push_columns(renderer.H_mono, w, flat)  # (n_basis, ncw)
     fisher = flat @ pushed.T
     return 0.5 * (fisher + fisher.T)
+
+
+@eqx.filter_jit
+def _push_columns(h, w, flat):
+    """Each row of ``flat`` through ``H^T W H``, compiled once per shape."""
+    normal = _equilibrated_normal(h, w, jnp.ones(flat.shape[1], dtype=flat.dtype))
+    return jax.lax.map(normal, flat)
 
 
 def _split_fisher(renderer, science, nuisance, weights):
@@ -529,7 +565,9 @@ def unmodeled_covariance(renderer, science, nuisance, weights=None, nuisance_cov
     return conditional + sens @ prior_cov @ sens.T
 
 
-def spectrum_errorbars(renderer, weights=None, channels=None, rtol=1e-6, atol=1e-6):
+def spectrum_errorbars(
+    renderer, weights=None, channels=None, rtol=_CG_TOL, atol=_CG_TOL
+):
     """Per-wavelength 1-sigma error bars of the extracted spectrum.
 
     ``sqrt`` of the diagonal of :func:`spectrum_covariance`, shape

@@ -41,6 +41,49 @@ def bands_at(wavelengths_nm, width_nm=1e-3):
     )
 
 
+def make_renderer(
+    n=2,
+    n_bands=5,
+    fp=(32, 32),
+    *,
+    detector_shape=(64, 64),
+    lam_nm=(580.0, 740.0),
+    grid_kind="square",
+):
+    """Gaussian-PSFlet IFS renderer on a square or hex layout, with its band count.
+
+    The wavelengths are spread widely so that adjacent PSFlets are well
+    separated on the detector.
+
+    Returns:
+        The ``IFSRenderer`` and ``n_bands``.
+    """
+    import jax.numpy as jnp
+    from optixstuff.disperser import LensletDisperser
+
+    from coronachrome.build import build_ir
+    from coronachrome.render import IFSRenderer
+
+    disp = LensletDisperser(
+        pitch_m=174e-6,
+        sky_pitch_arcsec=0.2,
+        pixsize_m=13e-6,
+        angle_rad=float(jnp.arcsin(1.0 / jnp.sqrt(5.0))),
+        lam_ref_nm=660.0,
+        pix_per_reselt=2.0,
+        dispersion_coeffs=jnp.array([100.0, 0.0]),
+        psflet_params=jnp.array([0.7]),
+        psflet_ref_nm=660.0,
+        grid_kind=grid_kind,
+        n_lenslets=n,
+        psflet_kind="gaussian",
+        detector_shape=detector_shape,
+    )
+    lam = jnp.linspace(*lam_nm, n_bands)
+    ir = build_ir(disp, fp_grid=sky_grid(fp, 0.2 / 2.0), bands=bands_at(lam))
+    return IFSRenderer(ir), n_bands
+
+
 def sky_grid(shape, step=0.1, **kwargs):
     """Geometrically centred focal-plane PixelGrid in arcsec."""
     from optixstuff.grids import PixelGrid

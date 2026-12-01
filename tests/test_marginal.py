@@ -5,12 +5,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from conftest import bands_at, focal_image, sky_grid
+from conftest import focal_image, make_renderer
 from hwoutils.numerics import COARSEST
 from hwoutils.precision import PrecisionError
-from optixstuff.disperser import LensletDisperser
 
-from coronachrome.build import build_ir
 from coronachrome.extract import (
     amplitude_basis,
     marginal_covariance,
@@ -22,7 +20,7 @@ from coronachrome.render import IFSRenderer, spatial_sample
 @pytest.mark.parametrize("entry", [marginal_covariance, unmodeled_covariance])
 def test_nuisance_covariance_refuses_float32(entry, precision):
     """Nuisance covariance requires x64 and a float64 dispersion operator."""
-    renderer, _ = _renderer(n=1, n_bands=1)
+    renderer, _ = make_renderer(n=1, n_bands=1)
     basis = jnp.ones((1, 1, 1))
     renderer = IFSRenderer(
         eqx.tree_at(
@@ -34,25 +32,7 @@ def test_nuisance_covariance_refuses_float32(entry, precision):
         entry(renderer, basis, basis, nuisance_cov=jnp.ones(1))
 
 
-def _renderer(n=4, n_bands=5, fp=(32, 32)):
-    disp = LensletDisperser(
-        pitch_m=174e-6,
-        sky_pitch_arcsec=0.2,
-        pixsize_m=13e-6,
-        angle_rad=float(jnp.arcsin(1.0 / jnp.sqrt(5.0))),
-        lam_ref_nm=660.0,
-        pix_per_reselt=2.0,
-        dispersion_coeffs=jnp.array([100.0, 0.0]),
-        psflet_params=jnp.array([0.7]),
-        psflet_ref_nm=660.0,
-        grid_kind="square",
-        n_lenslets=n,
-        psflet_kind="gaussian",
-        detector_shape=(96, 96),
-    )
-    lam = jnp.linspace(580.0, 740.0, n_bands)
-    ir = build_ir(disp, fp_grid=sky_grid(fp, 0.2 / (2.0)), bands=bands_at(lam))
-    return IFSRenderer(ir), n_bands
+RENDERER = {"n": 4, "detector_shape": (96, 96)}
 
 
 def _blob(fp_shape, n_bands, center, sigma=1.2, key=None):
@@ -94,7 +74,7 @@ def _dense_fisher(r, cols, weights):
 
 def test_amplitude_basis_is_block_diagonal_by_band():
     """One free amplitude per wavelength: column j touches only wavelength j."""
-    r, n_bands = _renderer()
+    r, n_bands = make_renderer(**RENDERER)
     template = _blob(r.ir.fp_shape, n_bands, (7.0, 9.0))
     basis = amplitude_basis(focal_image(template, r.ir.fp_grid), r.ir)
     assert basis.shape == (n_bands, r.ir.n_channels, n_bands)
@@ -107,7 +87,7 @@ def test_amplitude_basis_is_block_diagonal_by_band():
 
 def test_amplitude_basis_contracts_to_a_scaled_template():
     """Summing the basis against a spectrum reproduces the scaled template."""
-    r, n_bands = _renderer()
+    r, n_bands = make_renderer(**RENDERER)
     template = _blob(r.ir.fp_shape, n_bands, (7.0, 9.0))
     basis = amplitude_basis(focal_image(template, r.ir.fp_grid), r.ir)
     spectrum = jnp.linspace(0.5, 2.0, n_bands)
@@ -121,7 +101,7 @@ def test_amplitude_basis_contracts_to_a_scaled_template():
 @pytest.mark.float64_only(reason="nuisance covariance requires float64")
 def test_marginal_without_nuisance_is_the_conditional_fisher_inverse():
     """No nuisance block means the plain (C^T W C)^-1 of the science block."""
-    r, n_bands = _renderer()
+    r, n_bands = make_renderer(**RENDERER)
     template = _blob(r.ir.fp_shape, n_bands, (7.0, 9.0))
     basis = amplitude_basis(focal_image(template, r.ir.fp_grid), r.ir)
     cov = marginal_covariance(r, basis)
@@ -133,7 +113,7 @@ def test_marginal_without_nuisance_is_the_conditional_fisher_inverse():
 @pytest.mark.float64_only(reason="nuisance covariance requires float64")
 def test_marginal_equals_the_joint_inverse_science_block():
     """The Schur complement matches the science block of the full joint inverse."""
-    r, n_bands = _renderer()
+    r, n_bands = make_renderer(**RENDERER)
     template = _blob(r.ir.fp_shape, n_bands, (7.0, 9.0))
     science = amplitude_basis(focal_image(template, r.ir.fp_grid), r.ir)
     nuisance = _nuisance_basis(r, n_bands)
@@ -155,7 +135,7 @@ def test_marginal_equals_the_joint_inverse_science_block():
 @pytest.mark.float64_only(reason="nuisance covariance requires float64")
 def test_marginalizing_costs_information_but_less_than_ignoring():
     """Conditional <= marginal <= unmodeled, per wavelength."""
-    r, n_bands = _renderer()
+    r, n_bands = make_renderer(**RENDERER)
     template = _blob(r.ir.fp_shape, n_bands, (7.0, 9.0))
     science = amplitude_basis(focal_image(template, r.ir.fp_grid), r.ir)
     nuisance = _nuisance_basis(r, n_bands)
@@ -176,7 +156,7 @@ def test_marginalizing_costs_information_but_less_than_ignoring():
 @pytest.mark.float64_only(reason="nuisance covariance requires float64")
 def test_weights_scale_the_covariance_inversely():
     """Doubling the inverse-variance weights halves the covariance."""
-    r, n_bands = _renderer()
+    r, n_bands = make_renderer(**RENDERER)
     template = _blob(r.ir.fp_shape, n_bands, (7.0, 9.0))
     science = amplitude_basis(focal_image(template, r.ir.fp_grid), r.ir)
     nuisance = _nuisance_basis(r, n_bands)
@@ -193,7 +173,7 @@ def test_weights_scale_the_covariance_inversely():
 @pytest.mark.float64_only(reason="nuisance covariance requires float64")
 def test_degenerate_nuisance_destroys_the_science_information():
     """A nuisance equal to the science block leaves nothing identifiable."""
-    r, n_bands = _renderer()
+    r, n_bands = make_renderer(**RENDERER)
     template = _blob(r.ir.fp_shape, n_bands, (7.0, 9.0))
     science = amplitude_basis(focal_image(template, r.ir.fp_grid), r.ir)
     conditional = jnp.diag(marginal_covariance(r, science))
@@ -207,7 +187,7 @@ def test_degenerate_nuisance_destroys_the_science_information():
 @pytest.mark.float64_only(reason="nuisance covariance requires float64")
 def test_marginal_covariance_matches_monte_carlo():
     """The closed form reproduces the joint estimator's sampling covariance."""
-    r, n_bands = _renderer()
+    r, n_bands = make_renderer(**RENDERER)
     template = _blob(r.ir.fp_shape, n_bands, (7.0, 9.0))
     science = amplitude_basis(focal_image(template, r.ir.fp_grid), r.ir)
     nuisance = _nuisance_basis(r, n_bands)

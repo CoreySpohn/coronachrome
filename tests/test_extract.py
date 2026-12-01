@@ -6,9 +6,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from conftest import bands_at, sky_grid
+from conftest import bands_at, make_renderer, sky_grid
 from hwoutils.numerics import COARSEST, sum_roundoff
 from hwoutils.precision import PrecisionError
+from hwoutils.testbudget.compiles import compile_count, install
 from hwoutils.testing import precision_pair, ulps
 from optixstuff.detector import Detector
 from optixstuff.disperser import LensletDisperser
@@ -35,33 +36,9 @@ def _dense_normal(r, weights):
     return hd.T @ (w[:, None] * hd)
 
 
-def _renderer(n=2, n_bands=5, fp=(32, 32)):
-    disp = LensletDisperser(
-        pitch_m=174e-6,
-        sky_pitch_arcsec=0.2,
-        pixsize_m=13e-6,
-        angle_rad=float(jnp.arcsin(1.0 / jnp.sqrt(5.0))),
-        lam_ref_nm=660.0,
-        pix_per_reselt=2.0,
-        dispersion_coeffs=jnp.array([100.0, 0.0]),
-        psflet_params=jnp.array([0.7]),
-        psflet_ref_nm=660.0,
-        grid_kind="square",
-        n_lenslets=n,
-        psflet_kind="gaussian",
-        detector_shape=(64, 64),
-    )
-    # Use linspace over a wide range so adjacent PSFlets are well-separated
-    # in pixel space; 9 channels over 620-700 nm packs them too tightly for
-    # a matched-filter test (off-diagonal H^T H ~ 50% of diagonal).
-    lam = jnp.linspace(580.0, 740.0, n_bands)
-    ir = build_ir(disp, fp_grid=sky_grid(fp, 0.2 / (2.0)), bands=bands_at(lam))
-    return IFSRenderer(ir), n_bands
-
-
 def test_matched_filter_correlates_with_truth():
     """The matched filter is strongly correlated with the injected spectra."""
-    r, n_bands = _renderer()
+    r, n_bands = make_renderer()
     z_true = jax.random.uniform(jax.random.PRNGKey(1), (r.ir.n_channels, n_bands))
     detector = (r.H_mono @ z_true.reshape(-1)).reshape(r.ir.det_shape)
     z_hat = r.channel_spectra(
@@ -77,7 +54,7 @@ def test_matched_filter_correlates_with_truth():
 
 def test_lstsq_recovers_injected_spectra():
     """Noiseless lstsq recovers an injected per-lenslet spectrum near-exactly."""
-    r, n_bands = _renderer()
+    r, n_bands = make_renderer()
     z_true = jax.random.uniform(jax.random.PRNGKey(0), (r.ir.n_channels, n_bands))
     detector = (r.H_mono @ z_true.reshape(-1)).reshape(r.ir.det_shape)
     z_hat = r.channel_spectra(
@@ -92,7 +69,7 @@ def test_lstsq_recovers_injected_spectra():
 
 def test_weighted_lstsq_recovers_spectra():
     """Per-detector-pixel weighting still recovers the noiseless spectrum."""
-    r, n_bands = _renderer()
+    r, n_bands = make_renderer()
     z_true = jax.random.uniform(jax.random.PRNGKey(2), (r.ir.n_channels, n_bands))
     detector = (r.H_mono @ z_true.reshape(-1)).reshape(r.ir.det_shape)
     weights = 1.0 / jnp.clip(detector.reshape(-1), 1e-3, None)
@@ -104,7 +81,7 @@ def test_weighted_lstsq_recovers_spectra():
 
 def test_lstsq_is_differentiable():
     """Verify lstsq has finite gradients w.r.t. the detector (lineax stable grads)."""
-    r, _n_bands = _renderer()
+    r, _n_bands = make_renderer()
     detector = jnp.ones(r.ir.det_shape)
 
     def loss(d):
@@ -133,7 +110,7 @@ def test_lstsq_robust_to_operator_scale():
     operator down here reproduces that small-eigenvalue regime in float64; column
     equilibration inside lstsq keeps the solve well-scaled and scale-invariant.
     """
-    r, n_bands = _renderer()
+    r, n_bands = make_renderer()
     s = 1e-6  # shrink the operator so the un-equilibrated normal eigenvalues ~ s^2
     rs = eqx.tree_at(lambda m: m.ir.det_vals, r, r.ir.det_vals * s)
     z_true = jax.random.uniform(jax.random.PRNGKey(7), (rs.ir.n_channels, n_bands))
@@ -152,7 +129,7 @@ def test_lstsq_damping_matches_dense_tikhonov():
     Solves z = D (D H^T W H D + damping I)^-1 D H^T W y, with D the column
     equilibration; the closed form is the reference.
     """
-    r, n_bands = _renderer()
+    r, n_bands = make_renderer()
     ncw = r.ir.n_channels * n_bands
     z_true = jax.random.uniform(jax.random.PRNGKey(5), (r.ir.n_channels, n_bands))
     detector = (r.H_mono @ z_true.reshape(-1)).reshape(r.ir.det_shape)
@@ -175,7 +152,7 @@ def test_lstsq_damping_matches_dense_tikhonov():
 
 def test_lstsq_damping_shrinks_solution():
     """Positive damping biases the recovered spectrum toward zero (Tikhonov)."""
-    r, n_bands = _renderer()
+    r, n_bands = make_renderer()
     z_true = jax.random.uniform(jax.random.PRNGKey(6), (r.ir.n_channels, n_bands))
     detector = (r.H_mono @ z_true.reshape(-1)).reshape(r.ir.det_shape)
     z0 = r.channel_spectra(lstsq(r, r.detector_image(detector, "e"), damping=0.0))
@@ -186,7 +163,7 @@ def test_lstsq_damping_shrinks_solution():
 
 def test_lstsq_recovers_sharp_dip_spaxel():
     """A sharp absorption dip (O2-like) at one spaxel is recovered by lstsq."""
-    r, n_bands = _renderer(n_bands=15)
+    r, n_bands = make_renderer(n_bands=15)
     ch = r.ir.n_channels // 2
     spec = jnp.ones(n_bands).at[11].set(0.05)  # deep dip at wavelength index 11
     z_true = jnp.ones((r.ir.n_channels, n_bands)).at[ch].set(spec)
@@ -204,7 +181,7 @@ def test_lstsq_recovers_sharp_dip_spaxel():
 @pytest.mark.float64_only(reason="GLS spectrum covariance requires float64")
 def test_spectrum_covariance_matches_dense_block():
     """Per-channel covariance equals the dense (H^T W H)^-1 channel block."""
-    r, n_bands = _renderer()
+    r, n_bands = make_renderer()
     n_det = r.ir.det_shape[0] * r.ir.det_shape[1]
     weights = jax.random.uniform(
         jax.random.PRNGKey(3), (n_det,), minval=0.1, maxval=2.0
@@ -223,7 +200,7 @@ def test_spectrum_covariance_matches_dense_block():
 @pytest.mark.float64_only(reason="GLS spectrum covariance requires float64")
 def test_spectrum_covariance_many_channels_matches_dense():
     """The lax.map path matches dense (H^T W H)^-1 blocks across many channels."""
-    r, n_bands = _renderer()
+    r, n_bands = make_renderer()
     chans = jnp.array([0, 1, 2, r.ir.n_channels - 1])
     ainv = np.linalg.inv(_dense_normal(r, None))
     cov = np.asarray(spectrum_covariance(r, channels=chans, rtol=1e-11, atol=1e-11))
@@ -237,7 +214,7 @@ def test_spectrum_covariance_many_channels_matches_dense():
 @pytest.mark.parametrize("entry", [spectrum_covariance, spectrum_errorbars])
 def test_extraction_uncertainty_refuses_float32(entry, precision):
     """A float32 dispersion operator is refused even when x64 is enabled."""
-    renderer, _ = _renderer(n=1, n_bands=1)
+    renderer, _ = make_renderer(n=1, n_bands=1)
     renderer = IFSRenderer(
         eqx.tree_at(
             lambda ir: ir.det_vals, renderer.ir, renderer.ir.det_vals.astype(COARSEST)
@@ -251,7 +228,7 @@ def test_extraction_uncertainty_refuses_float32(entry, precision):
 @pytest.mark.float64_only(reason="GLS spectrum covariance requires float64")
 def test_spectrum_errorbars_is_sqrt_diag():
     """Error bars equal sqrt of the covariance block diagonal."""
-    r, _n_bands = _renderer()
+    r, _n_bands = make_renderer()
     chans = jnp.array([r.ir.n_channels // 2])
     cov = spectrum_covariance(r, channels=chans, rtol=1e-11, atol=1e-11)
     err = spectrum_errorbars(r, channels=chans)
@@ -261,7 +238,7 @@ def test_spectrum_errorbars_is_sqrt_diag():
 @pytest.mark.float64_only(reason="GLS spectrum covariance requires float64")
 def test_errorbars_scale_as_sqrt_noise():
     """Doubling the per-pixel noise variance scales error bars by sqrt(2)."""
-    r, _n_bands = _renderer()
+    r, _n_bands = make_renderer()
     n_det = r.ir.det_shape[0] * r.ir.det_shape[1]
     chans = jnp.array([r.ir.n_channels // 2])
     err_n1 = spectrum_errorbars(r, weights=None, channels=chans)  # N = 1
@@ -274,7 +251,7 @@ def test_errorbars_scale_as_sqrt_noise():
 @pytest.mark.float64_only(reason="GLS spectrum covariance requires float64")
 def test_covariance_montecarlo_coverage():
     """Predicted covariance matches the empirical covariance of the GLS estimator."""
-    r, n_bands = _renderer()
+    r, n_bands = make_renderer()
     ch = r.ir.n_channels // 2
     n_det = r.ir.det_shape[0] * r.ir.det_shape[1]
     hd = np.asarray(r.H_mono.todense())  # W = I here
@@ -358,7 +335,7 @@ def test_detector_variance_one_lenslet_one_band():
 @pytest.fixture(scope="module")
 def detector_setup():
     """A shared detector and exposure for testing per-pixel statistics."""
-    renderer, _ = _renderer(n=1, n_bands=2, fp=(4, 4))
+    renderer, _ = make_renderer(n=1, n_bands=2, fp=(4, 4))
     detector = Detector(
         pixel_scale_arcsec=0.1,
         shape=renderer.ir.det_shape,
@@ -426,7 +403,7 @@ def test_detector_statistics_sums_variance_components(detector_setup):
     np.testing.assert_array_equal(variance.data, expected_variance[0], strict=True)
 
 
-def _edge_renderer(xc, half, sigma=0.7):
+def _edgemake_renderer(xc, half, sigma=0.7):
     """One lenslet at 700 nm whose Gaussian PSFlet is centered at detector x = xc."""
     shape = (32, 32)
     offset = xc - (shape[1] - 1) / 2
@@ -457,7 +434,7 @@ def test_matched_filter_recovers_flux_of_a_deeply_clipped_edge_column():
     The reference is 10 electrons. Allow two stamp reductions and six scalar
     roundings for normalization, products and divisions.
     """
-    r = _edge_renderer(-4.0, half=6)
+    r = _edgemake_renderer(-4.0, half=6)
     column = float((r.ir.det_vals**2).sum())
     assert 0 < column < 1e-12  # below the former absolute floor
     detector = (r.H_mono @ jnp.array([10.0])).reshape(r.ir.det_shape)
@@ -468,7 +445,7 @@ def test_matched_filter_recovers_flux_of_a_deeply_clipped_edge_column():
     np.testing.assert_allclose(spectra, 10.0, rtol=0, atol=float(tol))
 
 
-def _sparse_column_renderer(renderer, weight, n_taps=1):
+def _sparse_columnmake_renderer(renderer, weight, n_taps=1):
     vals = jnp.zeros_like(renderer.ir.det_vals, dtype=jnp.asarray(weight).dtype)
     vals = vals.at[0, 0, :n_taps].set(weight)
     return IFSRenderer(eqx.tree_at(lambda ir: ir.det_vals, renderer.ir, vals))
@@ -482,11 +459,11 @@ def test_matched_filter_faint_column_derivative(signal):
     two casts and six scalar operations for scaling and differentiating. In
     the float64 process the same relative bound also checks the precision pair.
     """
-    renderer, _ = _renderer(n=1, n_bands=1)
+    renderer, _ = make_renderer(n=1, n_bands=1)
     weight = 1e-10
 
     def estimate(a, y):
-        r = _sparse_column_renderer(renderer, a)
+        r = _sparse_columnmake_renderer(renderer, a)
         detector = r.detector_image(jnp.broadcast_to(y, r.ir.det_shape), "e")
         return matched_filter(r, detector).data[0, 0, 0]
 
@@ -521,8 +498,8 @@ def test_extraction_support_at_float32_floor(tap, n_taps, inv_variance, supporte
     Equal taps give 1/tap within one cast and one division for matched
     filtering, or eight roundings for equilibration and the scalar solve.
     """
-    renderer, _ = _renderer(n=1, n_bands=1)
-    renderer = _sparse_column_renderer(renderer, tap, n_taps)
+    renderer, _ = make_renderer(n=1, n_bands=1)
+    renderer = _sparse_columnmake_renderer(renderer, tap, n_taps)
     detector = renderer.detector_image(jnp.ones(renderer.ir.det_shape), "e")
     weights = (
         None if inv_variance is None else jnp.full(renderer.ir.det_shape, inv_variance)
@@ -544,8 +521,8 @@ def test_matched_filter_four_half_strength_taps(signal):
     The tap normalization and final factor of two are exact. Allow three
     additions, one division by the accumulation scale and one rescaling.
     """
-    renderer, _ = _renderer(n=1, n_bands=1)
-    renderer = _sparse_column_renderer(renderer, 0.5, 4)
+    renderer, _ = make_renderer(n=1, n_bands=1)
+    renderer = _sparse_columnmake_renderer(renderer, 0.5, 4)
     detector = renderer.detector_image(jnp.full(renderer.ir.det_shape, signal), "e")
     expected = 2 * detector.data[0, 0]
     for extract in (matched_filter, eqx.filter_jit(matched_filter)):
@@ -559,8 +536,8 @@ def test_covariance_derivative_at_zero_pixel_weight():
 
     At zero weight the scalar solve and its derivative use exact dyadic values.
     """
-    renderer, _ = _renderer(n=1, n_bands=1)
-    renderer = _sparse_column_renderer(renderer, 0.25, 2)
+    renderer, _ = make_renderer(n=1, n_bands=1)
+    renderer = _sparse_columnmake_renderer(renderer, 0.25, 2)
     first, second = renderer.ir.det_rows[0, 0, :2]
     assert first != second
 
@@ -576,9 +553,9 @@ def test_covariance_derivative_at_zero_pixel_weight():
 @pytest.mark.float64_only(reason="GLS spectrum covariance requires float64")
 def test_covariance_is_finite_for_a_faint_supported_weight():
     """One faint supported coefficient has variance 1/a**2 within eight ops."""
-    r, _ = _renderer(n=1, n_bands=1)
+    r, _ = make_renderer(n=1, n_bands=1)
     weight = np.float64(1e-18)
-    r = _sparse_column_renderer(r, weight)
+    r = _sparse_columnmake_renderer(r, weight)
     variance = spectrum_covariance(r, channels=[0])
     expected = 1 / weight**2
     np.testing.assert_allclose(
@@ -588,7 +565,7 @@ def test_covariance_is_finite_for_a_faint_supported_weight():
 
 def test_a_column_with_no_support_is_removed_not_nan():
     """Fails if a column with no support returns nonzero or nonfinite flux."""
-    r = _edge_renderer(-1.0, half=1)
+    r = _edgemake_renderer(-1.0, half=1)
     dead = jnp.zeros_like(r.ir.det_vals)
     r = IFSRenderer(eqx.tree_at(lambda ir: ir.det_vals, r.ir, dead))
     detector = r.detector_image(jnp.ones(r.ir.det_shape), "e")
@@ -600,7 +577,54 @@ def test_a_column_with_no_support_is_removed_not_nan():
 @pytest.mark.parametrize("weight", [0.0, 1e-20])
 def test_covariance_of_column_with_no_support_is_infinite(weight):
     """Fails if a dead or below-floor column has finite or NaN variance."""
-    r, _ = _renderer(n=1, n_bands=1)
-    r = _sparse_column_renderer(r, weight)
+    r, _ = make_renderer(n=1, n_bands=1)
+    r = _sparse_columnmake_renderer(r, weight)
     cov = spectrum_covariance(r, channels=[0])
     assert np.isinf(cov[0, 0, 0]) and not np.any(np.isnan(cov))
+
+
+def _warm_and_count(call):
+    """Compile programs a second call adds after a first call at the same shape."""
+    call(1)
+    install()
+    before = compile_count()
+    call(2)
+    return compile_count() - before
+
+
+def test_lstsq_second_call_compiles_nothing():
+    """Fails if lstsq compiles its solve again for other values at one shape.
+
+    Each call builds a fresh renderer, detector, weights and tolerance, so only
+    a solve keyed on a closure or a value, not on the shapes, compiles again.
+    """
+
+    def call(seed):
+        r, _ = make_renderer()
+        rng = np.random.default_rng(seed)
+        z = jnp.asarray(rng.uniform(0.5, 2.0, r.ir.n_channels * r.ir.n_bands))
+        detector = r.detector_image(r.H_mono @ z.astype(r.ir.det_vals.dtype), "e")
+        n_det = r.ir.det_shape[0] * r.ir.det_shape[1]
+        weights = jnp.asarray(rng.uniform(0.5, 2.0, n_det), r.ir.det_vals.dtype)
+        return lstsq(
+            r, detector, weights=weights, damping=0.01 * seed, rtol=1e-6 * seed
+        )
+
+    assert _warm_and_count(call) == 0
+
+
+@pytest.mark.float64_only(reason="GLS spectrum covariance requires float64")
+def test_covariance_second_call_compiles_nothing():
+    """Fails if the covariance or the basis Fisher compiles again at one shape."""
+    from coronachrome.extract import marginal_covariance
+
+    def call(seed):
+        r, _ = make_renderer()
+        rng = np.random.default_rng(seed)
+        n_det = r.ir.det_shape[0] * r.ir.det_shape[1]
+        weights = jnp.asarray(rng.uniform(0.5, 2.0, n_det))
+        spectrum_covariance(r, weights=weights, channels=jnp.array([0, 1]))
+        basis = jnp.asarray(rng.uniform(0.5, 2.0, (3, r.ir.n_channels, r.ir.n_bands)))
+        return marginal_covariance(r, basis, weights=weights)
+
+    assert _warm_and_count(call) == 0
