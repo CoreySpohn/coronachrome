@@ -11,6 +11,24 @@ from hwoutils.radial import get_center
 from optixstuff.grids import PixelGrid
 
 
+def rotate(x, y, angle):
+    """Rotate points counterclockwise about the origin.
+
+    Args:
+        x: First coordinate, a number or an array.
+        y: Second coordinate, matching ``x``.
+        angle: Rotation angle [rad]; a JAX array (possibly traced) or a number.
+
+    Returns:
+        The rotated ``(x, y)``.
+    """
+    cos, sin = (
+        (jnp.cos, jnp.sin) if isinstance(angle, jax.Array) else (math.cos, math.sin)
+    )
+    ca, sa = cos(angle), sin(angle)
+    return ca * x - sa * y, sa * x + ca * y
+
+
 def square_grid(n_lenslets, *, dtype=None):
     """Return (x, y) centers in x-major order, in lenslet pitches.
 
@@ -103,11 +121,14 @@ class LensletLayout:
             basis = ((1.0, 0.5), (0.0, math.sqrt(3) / 2))
             row, col = jnp.indices((n, n))
             indices = (row * shape[1] + col - row // 2 + pad).ravel()
-        ca, sa = math.cos(angle_rad), math.sin(angle_rad)
         (a, b), (c, d) = basis
+        (ax, ay), (bx, by) = (
+            rotate(a, c, float(angle_rad)),
+            rotate(b, d, float(angle_rad)),
+        )
         rotated = (
-            (pitch_arcsec * (ca * a - sa * c), pitch_arcsec * (ca * b - sa * d)),
-            (pitch_arcsec * (sa * a + ca * c), pitch_arcsec * (sa * b + ca * d)),
+            (pitch_arcsec * ax, pitch_arcsec * bx),
+            (pitch_arcsec * ay, pitch_arcsec * by),
         )
         return PixelGrid(
             shape, *center, rotated, "arcsec", orientation=orientation
@@ -126,10 +147,13 @@ class LensletLayout:
         n = self.n_lenslets
         origin = get_center((n, n))[0]
         stagger = (n // 2) / (2 * n)
-        ca, sa = math.cos(angle_rad), math.sin(angle_rad)
+        (ax, ay), (bx, by) = (
+            rotate(1.0, 0.0, float(angle_rad)),
+            rotate(0.0, 1.0, float(angle_rad)),
+        )
         basis = (
-            (pitch_arcsec * ca, -pitch_arcsec * sa),
-            (pitch_arcsec * sa, pitch_arcsec * ca),
+            (pitch_arcsec * ax, pitch_arcsec * bx),
+            (pitch_arcsec * ay, pitch_arcsec * by),
         )
         return tuple(
             PixelGrid(

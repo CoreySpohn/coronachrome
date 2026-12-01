@@ -9,6 +9,8 @@ import jax
 import jax.numpy as jnp
 from hwoutils.radial import get_center
 
+from coronachrome.grids import rotate
+
 
 def lenslet_centroids(positions, scale, angle_rad, dispersion_offsets, det_shape):
     """Detector centroids (xc, yc) for each (lenslet, wavelength).
@@ -28,11 +30,9 @@ def lenslet_centroids(positions, scale, angle_rad, dispersion_offsets, det_shape
     )
     positions = jnp.asarray(positions, dtype=dtype)
     angle = jnp.asarray(angle_rad, dtype=dtype)
-    cos_a, sin_a = jnp.cos(angle), jnp.sin(angle)
     scale = jnp.asarray(scale, dtype=dtype)
-    ii, jj = positions[:, 0], positions[:, 1]
-    gx = scale * (cos_a * ii - sin_a * jj)
-    gy = scale * (sin_a * ii + cos_a * jj)
+    gx, gy = rotate(positions[:, 0], positions[:, 1], angle)
+    gx, gy = scale * gx, scale * gy
     cy, cx = get_center(det_shape)
     disp = jnp.asarray(dispersion_offsets, dtype=dtype)
     xc = (cx + disp)[None, :] + gx[:, None]

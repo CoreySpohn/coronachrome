@@ -11,7 +11,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
-from hwoutils.leaves import canonical, is_traced
+from hwoutils.leaves import canonical, is_concrete
 from hwoutils.precision import host_build, like
 from hwoutils.radial import get_center
 from optixstuff.disperser import LensletDisperser
@@ -20,7 +20,7 @@ from optixstuff.psflet_pack import load_psflet_pack
 from optixstuff.spectral import Quadrature, same_wavelength
 
 from coronachrome.dispersion import lenslet_centroids
-from coronachrome.grids import LensletLayout
+from coronachrome.grids import LensletLayout, rotate
 from coronachrome.ir import SpatialChannelIR
 from coronachrome.psflet import _SMEAR_SUBSAMPLES, psflet_weights
 from coronachrome.templates import (
@@ -145,13 +145,9 @@ def lenslet_cell_centers(disperser, fp_grid, *, layout=None, positions=None):
         positions = _layout(disperser, layout).positions(dtype=dtype)
     positions = jnp.asarray(positions, dtype=dtype)
     angle = jnp.asarray(disperser.angle_rad, dtype=dtype)
-    ca, sa = jnp.cos(angle), jnp.sin(angle)
     pitch = jnp.asarray(disperser.sky_pitch_arcsec, dtype=dtype)
-    x, y = positions[:, 0], positions[:, 1]
-    return fp_grid.unit_to_pixel(
-        pitch * (ca * x - sa * y),
-        pitch * (sa * x + ca * y),
-    )
+    x, y = rotate(positions[:, 0], positions[:, 1], angle)
+    return fp_grid.unit_to_pixel(pitch * x, pitch * y)
 
 
 def _placement_centroids(disperser, positions, wavelengths_nm, pack, dtype):
@@ -243,7 +239,7 @@ def detector_centroids(
     if positions is None:
         positions = _layout(disperser, layout).positions(dtype=dtype)
     positions = jnp.asarray(positions, dtype=dtype)
-    if any(is_traced(leaf) for leaf in jax.tree.leaves(wavelengths_nm)):
+    if not is_concrete(wavelengths_nm):
         wavelengths_nm = jnp.asarray(wavelengths_nm)
     xc, yc, _ = _placement_centroids(disperser, positions, wavelengths_nm, pack, dtype)
     return xc, yc
@@ -506,7 +502,7 @@ def build_ir(
         )
     if fp_grid.unit != "arcsec":
         raise ValueError("fp_grid must use arcsec; convert lod through its Frame")
-    if any(is_traced(leaf) for leaf in jax.tree.leaves((disperser, psflet_pack))):
+    if not is_concrete(disperser, psflet_pack):
         raise TypeError(
             "build_ir requires concrete inputs; build it outside a JAX trace"
         )
