@@ -19,6 +19,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import lineax as lx
+from hwoutils.leaves import require_range
 from hwoutils.numerics import COARSEST
 from hwoutils.precision import require_float64
 from optixstuff.grids import Image
@@ -258,13 +259,20 @@ def lstsq(renderer, detector, weights=None, damping=0.0, rtol=_CG_TOL, atol=_CG_
         damping: Tikhonov regularization on the equilibrated spectra, relative
             to the unit-diagonal normal operator. ``0`` (default) is the plain
             least-squares estimate; a small positive value trades a little bias
-            for stability on ill-conditioned (over-sampled) extractions.
+            for stability on ill-conditioned (over-sampled) extractions. Must
+            be non-negative: a concrete negative value raises ``ValueError``,
+            and a traced value cannot be checked, so the caller guarantees it
+            (a negative ridge can make the normal operator indefinite).
         rtol: CG relative tolerance.
         atol: CG absolute tolerance.
 
     Returns:
         Extracted Image on the lenslet sky grid, retaining detector.quantity.
+
+    Raises:
+        ValueError: If a concrete ``damping`` is negative or not finite.
     """
+    require_range("damping", damping, 0.0)
     ir = renderer.ir
     y = renderer._detector_data(detector).reshape(-1)
     w, d = _equilibration(renderer, weights)

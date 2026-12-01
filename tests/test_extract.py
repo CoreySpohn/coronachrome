@@ -161,6 +161,15 @@ def test_lstsq_damping_shrinks_solution():
     assert jnp.allclose(z0, z_true, atol=1e-4)  # undamped still recovers truth
 
 
+@pytest.mark.parametrize("damping", [-1e-2, float("nan"), float("-inf")])
+def test_lstsq_refuses_negative_or_nonfinite_damping(damping):
+    """A negative Tikhonov weight is invalid input and raises, not clamps."""
+    r, _ = make_renderer()
+    detector = r.detector_image(jnp.zeros(r.ir.det_shape), "e")
+    with pytest.raises(ValueError, match="damping"):
+        lstsq(r, detector, damping=damping)
+
+
 def test_lstsq_recovers_sharp_dip_spaxel():
     """A sharp absorption dip (O2-like) at one spaxel is recovered by lstsq."""
     r, n_bands = make_renderer(n_bands=15)
