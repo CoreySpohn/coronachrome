@@ -1,11 +1,13 @@
-"""Bitwise pin of the compiled operator leaves for three build fixtures.
+"""Pin of the compiled operator leaves for three build fixtures.
 
 The stored arrays are the CPU output of the builder, one set per precision
-lane. Set CORONACHROME_REGEN_GOLDEN=1 and run this file in each lane to
-rewrite the lane's entries after an intended numerical change.
+lane. Integer and boolean leaves must match exactly. Float leaves are held to
+a few roundings of each leaf's peak magnitude: XLA vectorizes differently on
+macOS and Linux, so the same build differs by round-off across platforms.
+Set CORONACHROME_REGEN_GOLDEN=1 and run this file in each lane to rewrite the
+lane's entries after an intended numerical change.
 """
 
-import hashlib
 import os
 from pathlib import Path
 
@@ -14,6 +16,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from conftest import bands_at, sky_grid
+from hwoutils.testing import ulps
 from optixstuff.psflet_pack import TEMPLATE_ORIGIN, PsfletPack
 from optixstuff.spectral import Band
 from test_build import _disp
@@ -89,15 +92,14 @@ def _leaves(ir):
     }
 
 
-def _digest(arr):
-    return hashlib.sha256(
-        str(arr.dtype).encode() + str(arr.shape).encode() + arr.tobytes()
-    ).hexdigest()
+# Roundings allowed per float leaf, at the leaf's peak magnitude. Basis:
+# floating-point (a cross-platform change in summation order).
+_ROUNDINGS = 64
 
 
 @pytest.mark.parametrize("name", sorted(FIXTURES))
-def test_build_ir_leaves_match_stored_bitwise(name):
-    """Every operator leaf equals the stored CPU output bit for bit."""
+def test_build_ir_leaves_match_stored(name):
+    """Every operator leaf equals the stored CPU output, floats to round-off."""
     if jax.default_backend() != "cpu":
         pytest.skip("the stored leaves are CPU output")
     lane = "f64" if jax.config.jax_enable_x64 else "f32"
@@ -115,4 +117,8 @@ def test_build_ir_leaves_match_stored_bitwise(name):
     for key in keys:
         want, got = stored[prefix + key], leaves[key]
         assert got.dtype == want.dtype and got.shape == want.shape, key
-        assert _digest(got) == _digest(want), key
+        if np.issubdtype(want.dtype, np.inexact):
+            atol = float(ulps(_ROUNDINGS, np.abs(want).max(initial=0.0)))
+            np.testing.assert_allclose(got, want, rtol=0, atol=atol, err_msg=key)
+        else:
+            np.testing.assert_array_equal(got, want, err_msg=key)
