@@ -1,13 +1,11 @@
 """Compile a disperser descriptor into a SpatialChannelIR.
 
 Runs offline (eager): detector footprints are vectorized over channels and
-wavelengths; cell overlaps are clipped on the host from static grid geometry. build_ir
-dispatches on the descriptor type so new IFS geometries register their own
-builders without touching optixstuff.
+wavelengths; cell overlaps are clipped on the host from static grid geometry.
 """
 
-import functools
 import warnings
+from typing import Any, NamedTuple
 
 import equinox as eqx
 import jax
@@ -24,34 +22,13 @@ from optixstuff.spectral import Quadrature, same_wavelength
 from coronachrome.dispersion import lenslet_centroids
 from coronachrome.grids import LensletLayout
 from coronachrome.ir import SpatialChannelIR
-from coronachrome.psflet import psflet_weights
+from coronachrome.psflet import _SMEAR_SUBSAMPLES, psflet_weights
 from coronachrome.templates import (
     _template_weights,
     _wavelength_blend,
     check_template_origin,
     nearest_field_idx,
 )
-
-
-@functools.singledispatch
-def build_ir(disperser, bands, fp_grid, **kwargs) -> SpatialChannelIR:
-    """Build a SpatialChannelIR from a disperser descriptor.
-
-    Args:
-        disperser: Descriptor defining the instrument geometry.
-        bands: Ordered spectral bands of the input cube.
-        fp_grid: Focal-plane pixel grid.
-        **kwargs: Options for the registered disperser builder.
-
-    Returns:
-        The compiled operator for the supplied geometry and bands.
-
-    Raises:
-        NotImplementedError: The descriptor has no registered builder.
-    """
-    raise NotImplementedError(
-        f"build_ir not implemented for {type(disperser).__name__}"
-    )
 
 
 def _resolve_psflet_pack(disperser, psflet_pack):
@@ -124,14 +101,7 @@ def lenslet_positions(disperser, *, layout=None):
         Lenslet centers in lenslet pitches, in channel order.
     """
     dtype = jnp.result_type(disperser.dispersion_coeffs, 1.0)
-    return _layout_positions(_layout(disperser, layout), dtype)
-
-
-def _layout_positions(layout, dtype):
-    if type(layout).positions is LensletLayout.positions:
-        return layout.positions(dtype=dtype)
-    # The public override signature did not require a dtype keyword.
-    return canonical(jnp.asarray(layout.positions()), precision=dtype)
+    return _layout(disperser, layout).positions(dtype=dtype)
 
 
 def _layout(disperser, layout):
@@ -172,7 +142,7 @@ def lenslet_cell_centers(disperser, fp_grid, *, layout=None, positions=None):
         1.0,
     )
     if positions is None:
-        positions = _layout_positions(_layout(disperser, layout), dtype)
+        positions = _layout(disperser, layout).positions(dtype=dtype)
     positions = jnp.asarray(positions, dtype=dtype)
     angle = jnp.asarray(disperser.angle_rad, dtype=dtype)
     ca, sa = jnp.cos(angle), jnp.sin(angle)
@@ -271,7 +241,7 @@ def detector_centroids(
         1.0,
     )
     if positions is None:
-        positions = _layout_positions(_layout(disperser, layout), dtype)
+        positions = _layout(disperser, layout).positions(dtype=dtype)
     positions = jnp.asarray(positions, dtype=dtype)
     if any(is_traced(leaf) for leaf in jax.tree.leaves(wavelengths_nm)):
         wavelengths_nm = jnp.asarray(wavelengths_nm)
@@ -321,9 +291,171 @@ def _footprint_axis(centroids, taps, n_bands, dtype):
     return pixels, offsets
 
 
-@build_ir.register
-def _(
-    disperser: LensletDisperser,
+class _HostGeometry(NamedTuple):
+    """Float64 host products of the build, before any narrowing."""
+
+    pack: Any
+    quadrature: Quadrature
+    quadrature_digest: Any
+    nodes: np.ndarray
+    xc: np.ndarray
+    yc: np.ndarray
+    field_idx: Any
+    throughput: np.ndarray
+    cx: np.ndarray
+    cy: np.ndarray
+    lenslet_grid: PixelGrid
+    lenslet_indices: Any
+    collection_grids: Any
+    overlap: Any
+
+
+class _Placement(NamedTuple):
+    """Where each footprint tap lands on the detector, and its offsets."""
+
+    det_rows: jax.Array
+    valid: jax.Array
+    dx: jax.Array
+    dy: jax.Array
+
+
+def _host_geometry(
+    disperser, psflet_pack, bands, fp_grid, layout, half, quadrature_order
+):
+    """Stage one: quadrature, centroids, throughput and cell overlaps.
+
+    The upstream builders and disperser evaluators return JAX arrays. Read
+    them at host precision before choosing support or differencing offsets.
+    Every consumer narrows the float64 product.
+    """
+    pack = None
+    models = [disperser.throughput_element]
+    if disperser.psflet_kind == "template":
+        pack = _resolve_psflet_pack(disperser, psflet_pack)
+        _validate_pack_for_band(pack, bands, half)
+        models.append(pack)
+    quadrature = Quadrature.build(bands, *models, order=quadrature_order)
+    nodes = np.asarray(quadrature.nodes_nm).ravel()
+    centers = [band.geometric_center_nm for band in bands]
+    waves = np.concatenate((centers, nodes))
+    host_dtype = np.dtype(np.float64)
+    positions = layout.positions(dtype=host_dtype)
+    xc, yc, field_idx = _placement_centroids(
+        disperser, positions, waves, pack, host_dtype
+    )
+    throughput = np.asarray(disperser.throughput(nodes), dtype=host_dtype).reshape(
+        quadrature.nodes_nm.shape
+    )
+    cx, cy = lenslet_cell_centers(disperser, fp_grid, positions=positions)
+    sky_pitch = float(disperser.sky_pitch_arcsec)
+    angle = float(disperser.angle_rad)
+    lenslet_grid, lenslet_indices = layout.image_geometry(
+        sky_pitch, angle, fp_grid.orientation
+    )
+    collection_grids = layout.collection_grids(sky_pitch, angle, fp_grid.orientation)
+    return _HostGeometry(
+        pack,
+        quadrature,
+        quadrature.digest,
+        nodes,
+        xc,
+        yc,
+        field_idx,
+        throughput,
+        cx,
+        cy,
+        lenslet_grid,
+        lenslet_indices,
+        collection_grids,
+        footprint_overlap(fp_grid, collection_grids),
+    )
+
+
+def _warn_cell_coverage(geometry, fp_grid, sky_pitch):
+    """Warn when the focal-plane cube undersamples or misses lenslet cells."""
+    if sky_pitch / fp_grid.pixel_area**0.5 < 2:
+        warnings.warn(
+            "the focal-plane cube undersamples the lenslet pitch (< 2)", stacklevel=3
+        )
+    cx, cy = np.asarray(geometry.cx), np.asarray(geometry.cy)
+    # Transform one cell's affine half-extents into source pixel coordinates.
+    (a, b), (c, d) = fp_grid.basis
+    det = a * d - b * c
+    (e, f), (g, h) = geometry.collection_grids[0].basis
+    ext_x = (abs((d * e - b * g) / det) + abs((d * f - b * h) / det)) / 2
+    ext_y = (abs((a * g - c * e) / det) + abs((a * h - c * f) / det)) / 2
+    ny_fp, nx_fp = fp_grid.shape
+    if bool(
+        np.any(
+            (cx - ext_x < -0.5)
+            | (cx + ext_x > nx_fp - 0.5)
+            | (cy - ext_y < -0.5)
+            | (cy + ext_y > ny_fp - 0.5)
+        )
+    ):
+        warnings.warn(
+            "lenslet cells extend past the focal-plane cube bounds; "
+            "those spaxels lose flux",
+            stacklevel=3,
+        )
+
+
+def _placement(geometry, n_bands, detector_shape, half, dtype):
+    """Stage two: detector rows, validity mask and offsets of every footprint tap.
+
+    Returns:
+        A ``_Placement`` whose arrays have shape
+        ``(n_channels, n_bands, n_nodes, n_taps)`` for the offsets and
+        ``(n_channels, n_bands, n_taps)`` for the rows and validity.
+    """
+    ny, nx = detector_shape
+    off = np.arange(-half, half + 1, dtype=np.int32)
+    dy, dx = np.meshgrid(off, off, indexing="ij")
+    px, dxq = _footprint_axis(geometry.xc, dx, n_bands, dtype)
+    py, dyq = _footprint_axis(geometry.yc, dy, n_bands, dtype)
+    valid = jnp.asarray((px >= 0) & (px < nx) & (py >= 0) & (py < ny))
+    det_rows = jnp.asarray(np.clip(py * nx + px, 0, ny * nx - 1), dtype=jnp.int32)
+    return _Placement(det_rows, valid, dxq, dyq)
+
+
+def _profiles(disperser, geometry, placement, dtype):
+    """Stage three: PSFlet footprint weights at every quadrature node.
+
+    Returns:
+        Weights of shape ``(n_channels, n_bands, n_nodes, n_taps)``.
+    """
+    pack = geometry.pack
+    if pack is not None:
+        profile_args = _wavelength_blend(
+            pack.wavelengths_nm.values, geometry.nodes, dtype
+        )
+        pack = canonical(pack, precision=dtype)
+        field_idx = geometry.field_idx
+
+        def profile(dx_w, dy_w, blend):
+            return _template_weights(
+                pack, dx_w, dy_w, field_idx, 0.0, _SMEAR_SUBSAMPLES, blend
+            )
+    else:
+        profile_args = canonical(
+            geometry.nodes / float(disperser.psflet_ref_nm), precision=dtype
+        )
+        params = canonical(disperser.psflet_params, precision=dtype)
+
+        def profile(dx_w, dy_w, scale):
+            scaled = params.at[0].multiply(scale)
+            return psflet_weights(dx_w, dy_w, disperser.psflet_kind, scaled, 0.0)
+
+    nc, nw, nq, npix = placement.dx.shape
+    return jax.vmap(profile, in_axes=(1, 1, 0), out_axes=1)(
+        placement.dx.reshape(nc, nw * nq, npix),
+        placement.dy.reshape(nc, nw * nq, npix),
+        profile_args,
+    ).reshape(nc, nw, nq, npix)
+
+
+def build_ir(
+    disperser,
     bands,
     fp_grid,
     *,
@@ -331,7 +463,7 @@ def _(
     half=3,
     psflet_pack=None,
     quadrature_order=5,
-):
+) -> SpatialChannelIR:
     """Build an operator from channel Bands and a focal-plane PixelGrid.
 
     Input Images hold band-integrated quantities on an arcsec grid. Each
@@ -343,11 +475,17 @@ def _(
     This integrates piecewise-constant density; smooth reconstructions are
     approximated by that density (see spatial_sample).
 
+    The build runs in four stages: host geometry (quadrature, centroids and
+    cell overlaps in float64), footprint placement on the detector, PSFlet
+    footprint weights at the quadrature nodes, and the band-averaged
+    detector response.
+
     Args:
         disperser: Lenslet geometry, dispersion, PSFlet and throughput model.
         bands: Ordered spectral intervals for the input flux integrals.
         fp_grid: Focal-plane pixel grid in arcseconds.
-        layout: Optional lenslet layout matching the disperser.
+        layout: Optional lenslet layout matching the disperser. Its
+            ``positions`` takes a ``dtype`` keyword.
         half: Half-width of the modeled detector footprint in pixels.
         psflet_pack: Optional centroid-relative template pack.
         quadrature_order: Number of nodes per spectral integration interval.
@@ -357,10 +495,15 @@ def _(
         working precision of the disperser.
 
     Raises:
-        TypeError: The builder received traced inputs.
+        TypeError: The builder received traced inputs or a descriptor that is
+            not a ``LensletDisperser``.
         ValueError: The geometry or template pack is incompatible with the
             requested grid, wavelength bands or footprint.
     """
+    if not isinstance(disperser, LensletDisperser):
+        raise TypeError(
+            f"build_ir needs a LensletDisperser, not {type(disperser).__name__}"
+        )
     if fp_grid.unit != "arcsec":
         raise ValueError("fp_grid must use arcsec; convert lod through its Frame")
     if any(is_traced(leaf) for leaf in jax.tree.leaves((disperser, psflet_pack))):
@@ -386,148 +529,41 @@ def _(
         *analytic,
         1.0,
     )
-    sky_pitch, angle = float(disperser.sky_pitch_arcsec), float(disperser.angle_rad)
-
-    # The upstream builders and disperser evaluators return JAX arrays. Read
-    # them at host precision before choosing support or differencing offsets.
-    # The product is float64 host data; every consumer below narrows it.
-    def host_parts(disperser, psflet_pack):
-        pack = None
-        models = [disperser.throughput_element]
-        if disperser.psflet_kind == "template":
-            pack = _resolve_psflet_pack(disperser, psflet_pack)
-            _validate_pack_for_band(pack, bands, half)
-            models.append(pack)
-        quadrature = Quadrature.build(bands, *models, order=quadrature_order)
-        quadrature_digest = quadrature.digest
-        nodes = np.asarray(quadrature.nodes_nm).ravel()
-        centers = [band.geometric_center_nm for band in bands]
-        waves = np.concatenate((centers, nodes))
-        host_dtype = np.dtype(np.float64)
-        positions = _layout_positions(layout, host_dtype)
-        xc, yc, field_idx = _placement_centroids(
-            disperser, positions, waves, pack, host_dtype
-        )
-        throughput = np.asarray(disperser.throughput(nodes), dtype=host_dtype).reshape(
-            quadrature.nodes_nm.shape
-        )
-        cx, cy = lenslet_cell_centers(disperser, fp_grid, positions=positions)
-        lenslet_grid, lenslet_indices = layout.image_geometry(
-            sky_pitch, angle, fp_grid.orientation
-        )
-        collection_grids = layout.collection_grids(
-            sky_pitch, angle, fp_grid.orientation
-        )
-        overlap = footprint_overlap(fp_grid, collection_grids)
-        return (
-            pack,
-            quadrature,
-            quadrature_digest,
-            nodes,
-            xc,
-            yc,
-            field_idx,
-            throughput,
-            cx,
-            cy,
-            lenslet_grid,
-            lenslet_indices,
-            collection_grids,
-            overlap,
-        )
-
-    (
-        pack,
-        quadrature,
-        quadrature_digest,
-        nodes,
-        xc,
-        yc,
-        field_idx,
-        throughput,
-        cx,
-        cy,
-        lenslet_grid,
-        lenslet_indices,
-        collection_grids,
-        overlap,
-    ) = host_build(host_parts, disperser, psflet_pack, what="build_ir")
-
-    collection_overlap = canonical(overlap, precision=dtype)
-    fp_px_per_lenslet = sky_pitch / fp_grid.pixel_area**0.5
-    if fp_px_per_lenslet < 2:
-        warnings.warn(
-            "the focal-plane cube undersamples the lenslet pitch (< 2)", stacklevel=2
-        )
-    cx, cy = np.asarray(cx), np.asarray(cy)
-    # Transform one cell's affine half-extents into source pixel coordinates.
-    (a, b), (c, d) = fp_grid.basis
-    det = a * d - b * c
-    (e, f), (g, h) = collection_grids[0].basis
-    ext_x = (abs((d * e - b * g) / det) + abs((d * f - b * h) / det)) / 2
-    ext_y = (abs((a * g - c * e) / det) + abs((a * h - c * f) / det)) / 2
-    ny_fp, nx_fp = fp_grid.shape
-    if bool(
-        np.any(
-            (cx - ext_x < -0.5)
-            | (cx + ext_x > nx_fp - 0.5)
-            | (cy - ext_y < -0.5)
-            | (cy + ext_y > ny_fp - 0.5)
-        )
-    ):
-        warnings.warn(
-            "lenslet cells extend past the focal-plane cube bounds; "
-            "those spaxels lose flux",
-            stacklevel=2,
-        )
-    ny, nx = disperser.detector_shape
-    off = np.arange(-half, half + 1, dtype=np.int32)
-    dy, dx = np.meshgrid(off, off, indexing="ij")
-    px, dxq = _footprint_axis(xc, dx, len(bands), dtype)
-    py, dyq = _footprint_axis(yc, dy, len(bands), dtype)
-    throughput = canonical(throughput, precision=dtype)
+    geometry = host_build(
+        _host_geometry,
+        disperser,
+        psflet_pack,
+        bands,
+        fp_grid,
+        layout,
+        half,
+        quadrature_order,
+        what="build_ir",
+    )
+    _warn_cell_coverage(geometry, fp_grid, float(disperser.sky_pitch_arcsec))
+    placement = _placement(geometry, len(bands), disperser.detector_shape, half, dtype)
+    profiles = _profiles(disperser, geometry, placement, dtype)
     # The numerical quadrature consumes only its weights and node shape.
-    weights = canonical(np.asarray(quadrature.weights_nm), precision=dtype)
-    quadrature = eqx.tree_at(lambda rule: rule.weights_nm, quadrature, weights)
-    if pack is not None:
-        profile_args = _wavelength_blend(pack.wavelengths_nm.values, nodes, dtype)
-        pack = canonical(pack, precision=dtype)
-
-        def profile(dx_w, dy_w, blend):
-            return _template_weights(pack, dx_w, dy_w, field_idx, 0.0, 5, blend)
-    else:
-        profile_args = canonical(
-            nodes / float(disperser.psflet_ref_nm), precision=dtype
-        )
-        params = canonical(disperser.psflet_params, precision=dtype)
-
-        def profile(dx_w, dy_w, scale):
-            scaled = params.at[0].multiply(scale)
-            return psflet_weights(dx_w, dy_w, disperser.psflet_kind, scaled, 0.0)
-
-    nc, nw, nq, npix = dxq.shape
-    profiles = jax.vmap(profile, in_axes=(1, 1, 0), out_axes=1)(
-        dxq.reshape(nc, nw * nq, npix), dyq.reshape(nc, nw * nq, npix), profile_args
-    ).reshape(nc, nw, nq, npix)
-    valid = jnp.asarray((px >= 0) & (px < nx) & (py >= 0) & (py < ny))
+    weights = canonical(np.asarray(geometry.quadrature.weights_nm), precision=dtype)
+    quadrature = eqx.tree_at(lambda rule: rule.weights_nm, geometry.quadrature, weights)
+    throughput = canonical(geometry.throughput, precision=dtype)
     # Mean response per detector pixel for constant spectral density in a band.
-    det_vals, lost = _band_response(quadrature, profiles, valid, throughput)
-    det_rows = jnp.asarray(np.clip(py * nx + px, 0, ny * nx - 1), dtype=jnp.int32)
+    det_vals, lost = _band_response(quadrature, profiles, placement.valid, throughput)
     if bool(jnp.any(lost)):
         warnings.warn(
             "(channel, wavelength) footprints fell off the detector", stacklevel=2
         )
     return SpatialChannelIR(
-        det_rows=det_rows,
+        det_rows=placement.det_rows,
         det_vals=det_vals,
         bands=bands,
         fp_grid=fp_grid,
-        lenslet_grid=lenslet_grid,
-        lenslet_indices=jnp.asarray(lenslet_indices, dtype=jnp.int32),
+        lenslet_grid=geometry.lenslet_grid,
+        lenslet_indices=jnp.asarray(geometry.lenslet_indices, dtype=jnp.int32),
         layout=layout,
-        collection_grids=collection_grids,
-        collection_overlap=collection_overlap,
-        quadrature_digest=quadrature_digest,
+        collection_grids=geometry.collection_grids,
+        collection_overlap=canonical(geometry.overlap, precision=dtype),
+        quadrature_digest=geometry.quadrature_digest,
         detector_grid=PixelGrid.regular(
             disperser.detector_shape, disperser.pixsize_m, "meter"
         ),

@@ -62,12 +62,16 @@ def moffat_psflet(dx, dy, alpha_px, beta, n_quad=5):
     return prof.mean(axis=-1)
 
 
+# Centroid shifts averaged across a wavelength bin's spectral-pixel extent.
+_SMEAR_SUBSAMPLES = 5
+
+
 def _smear_shifts(smear_px, n_sub, ref):
     half = 0.5 * like(smear_px, ref)
     return jnp.linspace(-half, half, n_sub)
 
 
-def psflet_weights(dx, dy, kind, params, smear_px, n_sub=5):
+def psflet_weights(dx, dy, kind, params, smear_px, n_sub=_SMEAR_SUBSAMPLES):
     """PSFlet footprint weights with LSF smear along the spectral (x) axis.
 
     Args:

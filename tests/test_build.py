@@ -173,12 +173,12 @@ def test_ir_build_rounds_host_centroid(above_tie):
     np.testing.assert_array_equal(ir.det_rows[0, 0] % 9, np.tile(cols, 3))
 
 
-def test_ir_build_accepts_legacy_layout_override():
+def test_ir_build_accepts_layout_override():
     """A custom quarter-lenslet shift places the middle tap one pixel right."""
 
     class CustomLayout(LensletLayout):
-        def positions(self):
-            return super().positions() + jnp.array([[0.25, 0.0]])
+        def positions(self, *, dtype=None):
+            return super().positions(dtype=dtype) + jnp.array([[0.25, 0.0]])
 
     model = _disp(
         1, pitch_m=52e-6, detector_shape=(9, 9), dispersion_coeffs=jnp.zeros(1)
@@ -346,9 +346,9 @@ def test_indices_in_bounds():
     assert int(ir.det_rows.max()) < 128**2
 
 
-def test_unregistered_type_raises():
-    """Unregistered descriptors fail explicitly."""
-    with pytest.raises(NotImplementedError):
+def test_unsupported_descriptor_raises():
+    """Descriptors other than a LensletDisperser fail explicitly."""
+    with pytest.raises(TypeError, match="LensletDisperser"):
         build_ir(object(), (Band(650, 670),), sky_grid((8, 8)))
 
 

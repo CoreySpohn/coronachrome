@@ -69,9 +69,8 @@ coronachrome's linear-operator core is in place; the library is growing along
 three axes:
 
 - **Geometries.** The lenslet array is the primary IFS geometry. An
-  image-slicer builder is planned as a second `build_ir` registration on its
-  own descriptor type, targeting ultraviolet channels where lenslets are not
-  practical; the singledispatch seam exists for exactly this.
+  image-slicer builder is planned as a second builder on its own descriptor
+  type, targeting ultraviolet channels where lenslets are not practical.
 - **Extraction.** The linear tier (matched filter, least squares, covariance)
   is complete. A regularized extractor with positivity and total-variation
   penalties is planned for crowded fields and low signal-to-noise regimes

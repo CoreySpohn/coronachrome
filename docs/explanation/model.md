@@ -61,10 +61,10 @@ piecewise-constant pixels; smooth reconstructions use that approximation
 (see [sampling contracts](sampling_contracts)). Dispersion footprints are built
 once, eagerly, with band quadrature and reused in both directions.
 
-`build_ir` dispatches on the **disperser descriptor**, the human-facing object that
+`build_ir` takes the **disperser descriptor**, the human-facing object that
 names the instrument: lenslet pitch, dispersion coefficients, PSFlet kind, grid kind.
-A lenslet disperser is the supported descriptor; a new IFS geometry can register its
-own builder without touching the renderer.
+A lenslet disperser is the supported descriptor; a new IFS geometry gets its own
+builder function beside it.
 
 ### The geometry pieces
 

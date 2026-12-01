@@ -22,7 +22,12 @@ from hwoutils.leaves import canonical
 from hwoutils.precision import like
 from optixstuff.psflet_pack import TEMPLATE_ORIGIN, PsfletPack
 
-from coronachrome.psflet import _smear_shifts, gaussian_psflet, moffat_psflet
+from coronachrome.psflet import (
+    _SMEAR_SUBSAMPLES,
+    _smear_shifts,
+    gaussian_psflet,
+    moffat_psflet,
+)
 
 
 def analytic_psflet_pack(
@@ -196,7 +201,9 @@ def check_template_origin(pack):
         )
 
 
-def template_weights(pack, dx, dy, wavelength_nm, field_idx, smear_px, n_sub=5):
+def template_weights(
+    pack, dx, dy, wavelength_nm, field_idx, smear_px, n_sub=_SMEAR_SUBSAMPLES
+):
     """Template-mode PSFlet footprint weights with LSF smear along x.
 
     The template plane is blended in wavelength, then bilinear-sampled at the
