@@ -3,14 +3,12 @@
 The stored arrays are the CPU output of ``lstsq``, ``spectrum_covariance``,
 ``marginal_covariance`` and ``unmodeled_covariance`` on the fixtures of
 ``test_extract.py`` and ``test_marginal.py``, one set per precision lane (the
-covariance cases exist in the float64 lane only). Every entry is held to a
-relative tolerance of its own peak magnitude: the solves stop at a tolerance of
-1e-6, and two runs of one iteration with a different association of the same
-sums differ by round-off only. Set CORONACHROME_REGEN_GOLDEN=1 and run this file
-in each lane to rewrite the lane's entries after an intended numerical change.
+covariance and oversampled cases exist in the float64 lane only). Every entry
+is held to a number of roundings of its own peak magnitude, set at ``_BOUND``
+with its basis. Set CORONACHROME_REGEN_GOLDEN=1 and run this file in each lane
+to rewrite the lane's entries after an intended numerical change.
 """
 
-import os
 from pathlib import Path
 
 import equinox as eqx
@@ -19,6 +17,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from conftest import focal_image, make_renderer
+from hwoutils.testing import PeakUlps, stored_reference
 from test_marginal import RENDERER, _blob, _nuisance_basis
 
 from coronachrome.extract import (
@@ -32,12 +31,16 @@ from coronachrome.extract import (
 
 GOLDEN = Path(__file__).parent / "data" / "extract_reference.npz"
 
-# Relative to the entry's peak magnitude. Basis: both runs converge to the same
-# normal-equation solution, so they differ by round-off carried through the
-# iteration. In the float64 lane that is three orders below the 1e-6 solver
-# tolerance; in the float32 lane it is a few units of the 1.2e-7 epsilon, where
-# 1e-6 is the solver tolerance itself.
-_RTOL = {"f64": 1e-9, "f32": 1e-6}
+# Roundings allowed per entry, at the entry's peak magnitude. Basis: both runs
+# stop at the same CG tolerance, so they differ only by round-off carried through
+# the iteration. Measured on the Mac (repeat runs agree exactly), against the
+# stored arrays, which came from the solver before it was restructured (the
+# oversampled case was stored from the restructured solver, so it is measured
+# against the previous solver instead): at most 1.63 roundings in float64 and
+# 1.49 in float32 for the original cases, and 12.4 for the oversampled case in
+# float64. Four times the largest is 49.5, below 64, so 64 is the bound in both
+# lanes, as in the build pin. A Linux maximum has not been measured.
+_BOUND = PeakUlps(64)
 
 
 def _removed_column(renderer):
@@ -71,6 +74,20 @@ def _lstsq_case(removed=False, weighted=False, damping=0.0):
         weights = _weights(r, 5) if weighted else None
         cube = lstsq(r, _detector(r, 4), weights=weights, damping=damping)
         return np.asarray(cube.data)
+
+    return run
+
+
+def _oversampled_case():
+    """Sixteen bands over 120 nm, damped.
+
+    The columns are near duplicates, so the CG iteration count depends on its
+    tolerance and the pin sees a change of ``_CG_TOL``.
+    """
+
+    def run():
+        r, _ = make_renderer(n_bands=16, lam_nm=(600.0, 720.0))
+        return np.asarray(lstsq(r, _detector(r, 4), damping=1e-4).data)
 
     return run
 
@@ -113,85 +130,56 @@ def _marginal_case(kind):
     return run
 
 
-_ONLY_F64 = pytest.mark.float64_only(reason="covariance requires float64")
+_F64_ONLY = {
+    "lstsq_oversampled": _oversampled_case(),
+    "covariance_plain": _covariance_case(),
+    "covariance_weighted": _covariance_case(weighted=True),
+    "covariance_removed": _covariance_case(removed=True, weighted=True),
+    "errorbars": _covariance_case(weighted=True, errorbars=True),
+    "marginal_conditional": _marginal_case("conditional"),
+    "marginal_proper": _marginal_case("marginal"),
+    "marginal_flat": _marginal_case("flat"),
+    "unmodeled": _marginal_case("unmodeled"),
+}
 
-CASES = [
-    pytest.param("lstsq_plain", _lstsq_case(), id="lstsq_plain"),
-    pytest.param("lstsq_weighted", _lstsq_case(weighted=True), id="lstsq_weighted"),
-    pytest.param("lstsq_damped", _lstsq_case(damping=1e-2), id="lstsq_damped"),
-    pytest.param("lstsq_removed", _lstsq_case(removed=True), id="lstsq_removed"),
-    pytest.param(
-        "lstsq_removed_damped",
-        _lstsq_case(removed=True, weighted=True, damping=1e-1),
-        id="lstsq_removed_damped",
-    ),
-    pytest.param(
-        "covariance_plain", _covariance_case(), marks=_ONLY_F64, id="covariance_plain"
-    ),
-    pytest.param(
-        "covariance_weighted",
-        _covariance_case(weighted=True),
-        marks=_ONLY_F64,
-        id="covariance_weighted",
-    ),
-    pytest.param(
-        "covariance_removed",
-        _covariance_case(removed=True, weighted=True),
-        marks=_ONLY_F64,
-        id="covariance_removed",
-    ),
-    pytest.param(
-        "errorbars",
-        _covariance_case(weighted=True, errorbars=True),
-        marks=_ONLY_F64,
-        id="errorbars",
-    ),
-    pytest.param(
-        "marginal_conditional",
-        _marginal_case("conditional"),
-        marks=_ONLY_F64,
-        id="marginal_conditional",
-    ),
-    pytest.param(
-        "marginal_proper",
-        _marginal_case("marginal"),
-        marks=_ONLY_F64,
-        id="marginal_proper",
-    ),
-    pytest.param(
-        "marginal_flat",
-        _marginal_case("flat"),
-        marks=_ONLY_F64,
-        id="marginal_flat",
-    ),
-    pytest.param(
-        "unmodeled",
-        _marginal_case("unmodeled"),
-        marks=_ONLY_F64,
-        id="unmodeled",
-    ),
-]
+CASES = {
+    "lstsq_plain": _lstsq_case(),
+    "lstsq_weighted": _lstsq_case(weighted=True),
+    "lstsq_damped": _lstsq_case(damping=1e-2),
+    "lstsq_removed": _lstsq_case(removed=True),
+    "lstsq_removed_damped": _lstsq_case(removed=True, weighted=True, damping=1e-1),
+}
 
 
-@pytest.mark.parametrize(("name", "case"), CASES)
-def test_extraction_matches_stored(name, case):
+def compute(lane):
+    """Return every case that exists in the lane, by name.
+
+    A case with non-finite entries (a removed column has an infinite variance)
+    is split into its finite part with zeros in place, and a boolean ``_finite``
+    mask that is compared exactly. The non-finite entries must all be +inf.
+    """
+    cases = dict(CASES)
+    if lane == "float64":
+        cases.update(_F64_ONLY)
+    values = {}
+    for name, case in cases.items():
+        got = case()
+        finite = np.isfinite(got)
+        if finite.all():
+            values[name] = got
+        else:
+            assert np.all(got[~finite] == np.inf), name
+            values[name] = np.where(finite, got, 0.0)
+            values[f"{name}_finite"] = finite
+    return values
+
+
+# One test holds every case, because the stored file is checked as a whole; the
+# float64 lane solves them all in about 5 s, so it is a medium test.
+@pytest.mark.medium
+def test_extraction_matches_stored(precision):
     """Each extracted cube or covariance equals the stored CPU output."""
     if jax.default_backend() != "cpu":
         pytest.skip("the stored arrays are CPU output")
-    lane = "f64" if jax.config.jax_enable_x64 else "f32"
-    got = case()
-    key = f"{lane}/{name}"
-    assert np.all(np.isfinite(got[np.isfinite(got)]))
-    if os.environ.get("CORONACHROME_REGEN_GOLDEN"):
-        old = dict(np.load(GOLDEN)) if GOLDEN.exists() else {}
-        old[key] = got
-        np.savez_compressed(GOLDEN, **old)
-    want = np.load(GOLDEN)[key]
-    assert got.dtype == want.dtype and got.shape == want.shape
-    finite = np.isfinite(want)
-    np.testing.assert_array_equal(np.isfinite(got), finite)
-    np.testing.assert_array_equal(got[~finite], want[~finite])
-    peak = np.abs(want[finite]).max(initial=0.0)
-    np.testing.assert_allclose(
-        got[finite], want[finite], rtol=0, atol=_RTOL[lane] * peak
-    )
+    values = compute(np.dtype(precision).name)
+    stored_reference(GOLDEN, precision, values, _BOUND, "CORONACHROME_REGEN_GOLDEN")

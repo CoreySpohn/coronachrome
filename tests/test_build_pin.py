@@ -8,7 +8,6 @@ Set CORONACHROME_REGEN_GOLDEN=1 and run this file in each lane to rewrite the
 lane's entries after an intended numerical change.
 """
 
-import os
 from pathlib import Path
 
 import jax
@@ -16,7 +15,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from conftest import bands_at, sky_grid
-from hwoutils.testing import ulps
+from hwoutils.testing import PeakUlps, stored_reference
 from optixstuff.psflet_pack import TEMPLATE_ORIGIN, PsfletPack
 from optixstuff.spectral import Band
 from test_build import _disp
@@ -92,33 +91,25 @@ def _leaves(ir):
     }
 
 
-# Roundings allowed per float leaf, at the leaf's peak magnitude. Basis:
-# floating-point (a cross-platform change in summation order).
-_ROUNDINGS = 64
+# Roundings allowed per float leaf, at the leaf's peak magnitude. Basis: a
+# cross-platform change in summation order. Measured on the Mac against the
+# stored leaves: exactly zero in both lanes (repeat runs agree), so 64 is a
+# margin for the platform change, not a measured maximum. A Linux maximum has
+# not been measured.
+_BOUND = PeakUlps(64)
 
 
-@pytest.mark.parametrize("name", sorted(FIXTURES))
-def test_build_ir_leaves_match_stored(name):
+# One test holds every fixture, because the stored file is checked as a whole;
+# the three builds take about 5 s together, so it is a medium test.
+@pytest.mark.medium
+def test_build_ir_leaves_match_stored(precision):
     """Every operator leaf equals the stored CPU output, floats to round-off."""
     if jax.default_backend() != "cpu":
         pytest.skip("the stored leaves are CPU output")
-    lane = "f64" if jax.config.jax_enable_x64 else "f32"
-    leaves = _leaves(FIXTURES[name]())
-    assert leaves
-    prefix = f"{lane}/{name}/"
-    if os.environ.get("CORONACHROME_REGEN_GOLDEN"):
-        old = dict(np.load(GOLDEN)) if GOLDEN.exists() else {}
-        old = {k: v for k, v in old.items() if not k.startswith(prefix)}
-        old.update({prefix + k: v for k, v in leaves.items()})
-        np.savez_compressed(GOLDEN, **old)
-    stored = np.load(GOLDEN)
-    keys = sorted(k[len(prefix) :] for k in stored.files if k.startswith(prefix))
-    assert keys == sorted(leaves)
-    for key in keys:
-        want, got = stored[prefix + key], leaves[key]
-        assert got.dtype == want.dtype and got.shape == want.shape, key
-        if np.issubdtype(want.dtype, np.inexact):
-            atol = float(ulps(_ROUNDINGS, np.abs(want).max(initial=0.0)))
-            np.testing.assert_allclose(got, want, rtol=0, atol=atol, err_msg=key)
-        else:
-            np.testing.assert_array_equal(got, want, err_msg=key)
+    values = {
+        f"{name}/{key}": leaf
+        for name, build in sorted(FIXTURES.items())
+        for key, leaf in _leaves(build()).items()
+    }
+    assert values
+    stored_reference(GOLDEN, precision, values, _BOUND, "CORONACHROME_REGEN_GOLDEN")
