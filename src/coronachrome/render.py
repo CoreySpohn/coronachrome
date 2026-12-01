@@ -76,11 +76,6 @@ class IFSRenderer(eqx.Module):
             shape=(ir.det_shape[0] * ir.det_shape[1], ncw),
         )
 
-    @property
-    def extraction_operator(self):
-        """Forward dispersion operator H_mono."""
-        return self.H_mono
-
     def detector_image(self, data, quantity):
         """Wrap detector values with physical pixel geometry and explicit units."""
         return Image(
