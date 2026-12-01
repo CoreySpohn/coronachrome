@@ -7,7 +7,7 @@ import pytest
 from hwoutils.numerics import sum_roundoff
 from hwoutils.testing import ulps
 
-from coronachrome.grids import LensletLayout, hex_grid, square_grid
+from coronachrome.grids import LensletLayout, hex_grid, rotate, square_grid
 
 
 @pytest.mark.parametrize("n", [2, 3])
@@ -55,3 +55,13 @@ def test_hex_rows_offset_by_half():
     scale = jnp.max(jnp.abs(layout))
     tol = ulps(5, scale) + sum_roundoff(scale, layout.shape[0])
     np.testing.assert_allclose(layout.mean(axis=0), 0, atol=float(tol), rtol=0)
+
+
+def test_rotate_accepts_a_numpy_array_angle():
+    """A NumPy array angle rotates each point like the equivalent scalar angle."""
+    angle = np.array([0.0, 0.3, -1.1])
+    x, y = rotate(1.5, -0.5, angle)
+    atol = float(ulps(4, x.dtype.type(1.6)))
+    for i, a in enumerate(angle):
+        want = rotate(1.5, -0.5, float(a))
+        np.testing.assert_allclose([x[i], y[i]], want, rtol=0, atol=atol)

@@ -6,6 +6,7 @@ from operator import index
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from hwoutils.precision import float_dtype
 from hwoutils.radial import get_center
 from optixstuff.grids import PixelGrid
@@ -17,13 +18,16 @@ def rotate(x, y, angle):
     Args:
         x: First coordinate, a number or an array.
         y: Second coordinate, matching ``x``.
-        angle: Rotation angle [rad]; a JAX array (possibly traced) or a number.
+        angle: Rotation angle [rad]; a JAX or NumPy array (possibly traced) or
+            a number. A number uses ``math``, an array ``jnp``.
 
     Returns:
         The rotated ``(x, y)``.
     """
     cos, sin = (
-        (jnp.cos, jnp.sin) if isinstance(angle, jax.Array) else (math.cos, math.sin)
+        (jnp.cos, jnp.sin)
+        if isinstance(angle, jax.Array | np.ndarray)
+        else (math.cos, math.sin)
     )
     ca, sa = cos(angle), sin(angle)
     return ca * x - sa * y, sa * x + ca * y
