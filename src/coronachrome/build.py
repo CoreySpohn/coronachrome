@@ -30,6 +30,9 @@ from coronachrome.templates import (
     nearest_field_idx,
 )
 
+# Nyquist: the focal-plane cube needs at least two pixels across a lenslet pitch.
+_MIN_PIXELS_PER_PITCH = 2
+
 
 def _resolve_psflet_pack(disperser, psflet_pack):
     """Resolve a centroid-relative PSFlet pack for footprint placement.
@@ -369,9 +372,11 @@ def _host_geometry(
 
 def _warn_cell_coverage(geometry, fp_grid, sky_pitch):
     """Warn when the focal-plane cube undersamples or misses lenslet cells."""
-    if sky_pitch / fp_grid.pixel_area**0.5 < 2:
+    if sky_pitch / fp_grid.pixel_area**0.5 < _MIN_PIXELS_PER_PITCH:
         warnings.warn(
-            "the focal-plane cube undersamples the lenslet pitch (< 2)", stacklevel=3
+            "the focal-plane cube undersamples the lenslet pitch "
+            f"(< {_MIN_PIXELS_PER_PITCH})",
+            stacklevel=3,
         )
     cx, cy = np.asarray(geometry.cx), np.asarray(geometry.cy)
     # Transform one cell's affine half-extents into source pixel coordinates.

@@ -29,7 +29,7 @@ from coronachrome.render import spatial_sample
 _MIN_COLUMN_NORM = jnp.finfo(COARSEST).tiny ** 0.5
 
 # Relative and absolute tolerance of every conjugate-gradient solve.
-_CG_TOL = 1e-6
+_CG_TOL = 1e-6  # tol: algorithm, CG residual norm bound relative to the right side
 
 
 def detector_statistics(renderer, detector, electron_rates, plan):
