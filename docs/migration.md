@@ -5,8 +5,9 @@ representation can depend on, and renames two public names.
 
 ## What changed
 
-- `IFSRenderer` no longer stores `H_mono`. It is a read-only property built from
-  `ir.det_vals` on access, so the leaf `H_mono.data` and its index leaf no longer exist in
+- `IFSRenderer` no longer stores its dispersion operator (formerly `H_mono`). It is a
+  read-only property, `dispersion_operator`, built from `ir.det_vals` on access, so the leaf
+  `H_mono.data` and its index leaf no longer exist in
   the pytree. Code that replaces or differentiates through those leaves reads or replaces
   `ir.det_vals` instead.
 - `SpatialChannelIR` records the quadrature digest of the rule it was built with and refuses a
@@ -44,7 +45,7 @@ leaves = renderer.H_mono.data
 ir = SpatialChannelIR(det_vals=..., ...)
 
 # 3.0
-op = renderer.H_mono            # built from ir.det_vals on access
+op = renderer.dispersion_operator  # built from ir.det_vals on access
 ir = SpatialChannelIR(det_vals=..., ..., quadrature_digest=quadrature.digest)
 ```
 
