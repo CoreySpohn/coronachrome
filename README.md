@@ -54,7 +54,7 @@ import jax.numpy as jnp
 from optixstuff.grids import Image, Measure, PixelGrid, SkyOrientation
 from optixstuff import LensletDisperser
 
-from coronachrome import IFSRenderer, build_ir, lstsq, spectral_grid
+from coronachrome import IFSRenderer, build_ir, extract_spectra, spectral_grid
 
 disperser = LensletDisperser(
     pitch_m=174e-6,
@@ -88,7 +88,7 @@ cube = Image(
     reconstruction="nearest",
 )
 detector = renderer.forward_spmv(cube)  # Image on a meter detector grid
-spectra = lstsq(renderer, detector)  # Image on the lenslet sky grid
+spectra = extract_spectra(renderer, detector)  # Image on the lenslet sky grid
 assert spectra.quantity == "phot/s"
 ```
 

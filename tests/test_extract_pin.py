@@ -1,6 +1,6 @@
 """Pin of the extracted cubes and covariances for the extraction fixtures.
 
-The stored arrays are the CPU output of ``lstsq``, ``spectrum_covariance``,
+The stored arrays are the CPU output of ``extract_spectra``, ``spectrum_covariance``,
 ``marginal_covariance`` and ``unmodeled_covariance`` on the fixtures of
 ``test_extract.py`` and ``test_marginal.py``, one set per precision lane (the
 covariance and oversampled cases exist in the float64 lane only). Every entry
@@ -22,7 +22,7 @@ from test_marginal import RENDERER, _blob, _nuisance_basis
 
 from coronachrome.extract import (
     amplitude_basis,
-    lstsq,
+    extract_spectra,
     marginal_covariance,
     spectrum_covariance,
     spectrum_errorbars,
@@ -70,7 +70,7 @@ def _detector(renderer, seed):
     ir = renderer.ir
     rng = np.random.default_rng(seed)
     z = jnp.asarray(rng.uniform(0.5, 2.0, ir.n_channels * ir.n_bands))
-    clean = renderer.H_mono @ z.astype(ir.det_vals.dtype)
+    clean = renderer.dispersion_operator @ z.astype(ir.det_vals.dtype)
     noise = jnp.asarray(0.01 * rng.standard_normal(clean.shape), clean.dtype)
     return renderer.detector_image(clean + noise, "e")
 
@@ -86,7 +86,7 @@ def _lstsq_case(removed=False, weighted=False, damping=0.0):
         r, _ = make_renderer()
         r = _removed_column(r) if removed else r
         weights = _weights(r, 5) if weighted else None
-        cube = lstsq(r, _detector(r, 4), weights=weights, damping=damping)
+        cube = extract_spectra(r, _detector(r, 4), weights=weights, damping=damping)
         return np.asarray(cube.data)
 
     return run
@@ -101,7 +101,7 @@ def _oversampled_case():
 
     def run():
         r, _ = make_renderer(n_bands=16, lam_nm=(600.0, 720.0))
-        return np.asarray(lstsq(r, _detector(r, 4), damping=1e-4).data)
+        return np.asarray(extract_spectra(r, _detector(r, 4), damping=1e-4).data)
 
     return run
 

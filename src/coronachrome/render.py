@@ -60,7 +60,7 @@ class IFSRenderer(eqx.Module):
     ir: SpatialChannelIR
 
     @property
-    def H_mono(self) -> BCOO:
+    def dispersion_operator(self) -> BCOO:
         """Forward dispersion operator as a sparse matrix view of ``ir.det_vals``.
 
         The values live once, in ``ir.det_vals``; this view is rebuilt on each
@@ -143,8 +143,8 @@ class IFSRenderer(eqx.Module):
 
     @eqx.filter_jit
     def adjoint(self, detector: Image):
-        """Return H_mono^T y as a lenslet-grid Image (band,y,x)."""
-        z = self.H_mono.T @ self._detector_data(detector).ravel()
+        """Return dispersion_operator^T y as a lenslet-grid Image (band,y,x)."""
+        z = self.dispersion_operator.T @ self._detector_data(detector).ravel()
         return self.channel_cube(
             z.reshape(self.ir.n_channels, self.ir.n_bands), detector.quantity
         )
@@ -153,7 +153,7 @@ class IFSRenderer(eqx.Module):
     def forward_spmv(self, cube: Image):
         """Integrate cells and disperse their flux onto the detector."""
         z = spatial_sample(cube, self.ir)
-        return self.detector_image(self.H_mono @ z.ravel(), cube.quantity)
+        return self.detector_image(self.dispersion_operator @ z.ravel(), cube.quantity)
 
     @eqx.filter_jit
     def forward_streaming(self, cube: Image):

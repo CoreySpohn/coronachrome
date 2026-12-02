@@ -85,7 +85,7 @@ The descriptor is turned into the IR by three small models:
 ## Forward model
 
 The renderer ({class}`~coronachrome.IFSRenderer`) assembles the IR into a sparse
-matrix `H_mono`, a JAX `BCOO` (batched coordinate) sparse view built on access from
+matrix `dispersion_operator`, a JAX `BCOO` (batched coordinate) sparse view built on access from
 the single values array `ir.det_vals`, and runs
 the forward model as one matvec, $y = H\,z$. Here $z$ has shape
 `(n_channels, n_bands)` and $y$ is the detector image. Public detector and extracted cube outputs are
@@ -114,7 +114,7 @@ statistically complete:
   with each channel's PSFlet, $H^\top y$, normalized by the per-channel norm. It is
   fast and differentiable but biased, because it ignores cross-talk: flux from a
   neighbor's micro-spectrum leaks into the estimate.
-- **Least squares** ({func}`~coronachrome.lstsq`). Solves
+- **Least squares** ({func}`~coronachrome.extract_spectra`). Solves
   $\min_z \lVert \sqrt{W}\,(Hz - y) \rVert^2$, the noise-weighted best fit. Accounting
   for the overlap between channels removes the cross-talk bias. It is solved
   matrix-free with a conjugate-gradient method on the normal equations (lineax

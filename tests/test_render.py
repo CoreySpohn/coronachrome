@@ -54,7 +54,7 @@ def _precision_renderer():
     [
         "spatial_sample",
         "amplitude_basis",
-        "H_mono",
+        "dispersion_operator",
         "forward_spmv",
         "forward_streaming",
     ],
@@ -73,9 +73,9 @@ def test_render_precision_closure(_precision_renderer, entry):
             return spatial_sample(cube, renderer.ir)
         if entry == "amplitude_basis":
             return amplitude_basis(cube, renderer.ir)
-        if entry == "H_mono":
+        if entry == "dispersion_operator":
             spectra = spatial_sample(cube, renderer.ir)
-            return IFSRenderer(renderer.ir).H_mono @ spectra.ravel()
+            return IFSRenderer(renderer.ir).dispersion_operator @ spectra.ravel()
         return getattr(renderer, entry)(cube).data
 
     args = _precision_renderer
@@ -92,12 +92,12 @@ def test_forward_spmv_shape_and_flux():
     assert float(det.sum()) > 0.0
 
 
-def test_h_mono_matches_spmv():
-    """forward_spmv equals the spatial step followed by an H_mono matvec."""
+def test_dispersion_operator_matches_spmv():
+    """forward_spmv equals the spatial step then a dispersion_operator matvec."""
     r, ir, fp, n_bands = _renderer()
     cube = jnp.ones((n_bands, fp[0], fp[1]))
     z = spatial_sample(focal_image(cube, ir.fp_grid), ir)
-    direct = (r.H_mono @ z.reshape(-1)).reshape(ir.det_shape)
+    direct = (r.dispersion_operator @ z.reshape(-1)).reshape(ir.det_shape)
     assert jnp.allclose(direct, r.forward_spmv(focal_image(cube, r.ir.fp_grid)).data)
 
 
@@ -121,7 +121,7 @@ def test_adjoint_dot_product_identity():
     k1, k2 = jax.random.split(jax.random.PRNGKey(0))
     z = jax.random.normal(k1, (ir.n_channels, ir.n_bands))
     y = jax.random.normal(k2, ir.det_shape)
-    hz = r.H_mono @ z.reshape(-1)
+    hz = r.dispersion_operator @ z.reshape(-1)
     hty = r.channel_spectra(r.adjoint(r.detector_image(y, "e/s")))
     assert jnp.allclose(
         jnp.dot(hz, y.reshape(-1)),
@@ -154,8 +154,8 @@ def test_det_vals_is_the_only_values_leaf():
     assert len(leaves) == len(ir_leaves)
     assert sum(leaf is ir.det_vals for leaf in leaves) == 1
     paths = [jax.tree_util.keystr(k) for k, _ in jax.tree_util.tree_leaves_with_path(r)]
-    assert not any("H_mono" in p for p in paths)
-    assert jnp.array_equal(r.H_mono.data, ir.det_vals.ravel())
+    assert not any("dispersion_operator" in p for p in paths)
+    assert jnp.array_equal(r.dispersion_operator.data, ir.det_vals.ravel())
 
 
 @pytest.mark.float64_only(reason="central difference needs float64")

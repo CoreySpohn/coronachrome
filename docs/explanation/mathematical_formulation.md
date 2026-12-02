@@ -132,10 +132,10 @@ fast, differentiable first estimate.
 
 | Symbol | coronachrome |
 |---|---|
-| $H$ | `H_mono` (BCOO sparse view of `ir.det_vals` on the {class}`~coronachrome.IFSRenderer`) |
+| $H$ | `dispersion_operator` (BCOO sparse view of `ir.det_vals` on the {class}`~coronachrome.IFSRenderer`) |
 | $y = Hz$ | {meth}`IFSRenderer.forward_spmv <coronachrome.IFSRenderer.forward_spmv>` |
 | $z = Sf$ (spatial sampling) | {func}`~coronachrome.spatial_sample` |
-| $\hat z = (H^\top W H)^{-1}H^\top W y$ | {func}`~coronachrome.lstsq` |
+| $\hat z = (H^\top W H)^{-1}H^\top W y$ | {func}`~coronachrome.extract_spectra` |
 | $D^{-1}H^\top W y$ | {func}`~coronachrome.matched_filter` |
 | $(H^\top W H)^{-1}$ block | {func}`~coronachrome.spectrum_covariance` |
 | $\sqrt{\mathrm{diag}}$ of the block | {func}`~coronachrome.spectrum_errorbars` |

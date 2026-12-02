@@ -299,7 +299,7 @@ thousand. They grow as PSFlet wings widen or traces crowd, and a selected
 within-lenslet block is exact only where they are negligible.
 
 ```{code-cell} ipython3
-h = np.asarray(renderer.H_mono.todense())
+h = np.asarray(renderer.dispersion_operator.todense())
 live = np.flatnonzero(np.abs(h).sum(axis=0) > 0)  # columns that reach the detector
 full = np.linalg.inv(h[:, live].T @ h[:, live])
 n_bands = len(lam)

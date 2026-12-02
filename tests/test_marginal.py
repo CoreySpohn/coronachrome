@@ -65,7 +65,7 @@ def _nuisance_basis(r, n_bands, n_modes=3, key=None):
 
 def _dense_fisher(r, cols, weights):
     """Dense F = C^T W C for channel-space basis columns (n_basis, n_ch, n_bands)."""
-    hd = np.asarray(r.H_mono.todense())
+    hd = np.asarray(r.dispersion_operator.todense())
     z = np.asarray(cols).reshape(cols.shape[0], -1)
     det_cols = hd @ z.T  # (n_det, n_basis)
     w = np.ones(hd.shape[0]) if weights is None else np.asarray(weights).reshape(-1)
@@ -194,7 +194,7 @@ def test_marginal_covariance_matches_monte_carlo():
     n_mode = nuisance.shape[0]
     prior = jnp.diag(jnp.linspace(2.0, 0.5, n_mode))
 
-    hd = np.asarray(r.H_mono.todense())
+    hd = np.asarray(r.dispersion_operator.todense())
     sci_det = hd @ np.asarray(science).reshape(n_bands, -1).T
     nui_det = hd @ np.asarray(nuisance).reshape(n_mode, -1).T
     n_det = hd.shape[0]

@@ -14,7 +14,7 @@ single operator supports two different questions.
 
 The **reduction** question is: given a detector image, what is the spectrum in
 every spaxel? The unknown is a free spectrum per lenslet, the estimator is the
-noise-weighted least squares of {func}`~coronachrome.lstsq`, and its covariance
+noise-weighted least squares of {func}`~coronachrome.extract_spectra`, and its covariance
 is the Gauss-Markov matrix computed by
 {func}`~coronachrome.spectrum_covariance`,
 

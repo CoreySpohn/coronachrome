@@ -1,6 +1,6 @@
 """Spectral extraction from a dispersed IFS detector image.
 
-Inverts the dispersion operator H_mono (a matrix view of ir.det_vals; detector ->
+Inverts the dispersion operator (a matrix view of ir.det_vals; detector ->
 per-lenslet spectra z, shape (n_channels, n_bands)). Linear tier: a matched filter,
 a noise-weighted least-squares solve (a lineax conjugate-gradient solve on the normal
 equations, matrix-free, with stable gradients), and the
@@ -29,7 +29,8 @@ from coronachrome.render import spatial_sample
 _MIN_COLUMN_NORM = jnp.finfo(COARSEST).tiny ** 0.5
 
 # Relative and absolute tolerance of every conjugate-gradient solve; also the default
-# ``rtol`` and ``atol`` of ``lstsq``, ``spectrum_covariance``, ``spectrum_errorbars``.
+# ``rtol`` and ``atol`` of ``extract_spectra``, ``spectrum_covariance`` and
+# ``spectrum_errorbars``.
 _CG_TOL = 1e-6  # tol: algorithm, CG stop: residual norm, relative and absolute bound
 
 
@@ -228,10 +229,12 @@ def _equilibration(renderer, weights):
     return w, d.reshape(-1)
 
 
-def lstsq(renderer, detector, weights=None, damping=0.0, rtol=_CG_TOL, atol=_CG_TOL):
+def extract_spectra(
+    renderer, detector, weights=None, damping=0.0, rtol=_CG_TOL, atol=_CG_TOL
+):
     """Noise-weighted least-squares spectra via a lineax CG solve (matrix-free).
 
-    Solves ``min_z || sqrt(w) * (H_mono z - y) ||^2 + damping * || z_eq ||^2``
+    Solves ``min_z || sqrt(w) * (H z - y) ||^2 + damping * || z_eq ||^2``
     where ``z`` is the flattened (n_channels, n_bands) spectra, ``y`` is the
     flattened detector, and ``z_eq`` is ``z`` in the column-equilibrated
     coordinates (so ``damping`` is relative to the unit-diagonal normal
@@ -278,7 +281,7 @@ def lstsq(renderer, detector, weights=None, damping=0.0, rtol=_CG_TOL, atol=_CG_
     y = renderer._detector_data(detector).reshape(-1)
     w, d = _equilibration(renderer, weights)
     z = _solve_weighted(
-        renderer.H_mono,
+        renderer.dispersion_operator,
         w,
         d,
         y,
@@ -311,7 +314,8 @@ def spectrum_covariance(
 
     For each requested lenslet ``channel``, returns the ``(n_bands, n_bands)``
     covariance block ``[(H^T W H)^-1]_kk`` of the noise-weighted least-squares
-    spectrum (the same estimator as :func:`lstsq`), with ``W = diag(weights)``.
+    spectrum (the same estimator as :func:`extract_spectra`),
+    with ``W = diag(weights)``.
     This is the Gauss-Markov / Cramer-Rao covariance; it captures intra-spectrum
     wavelength correlations from trace cross-talk, and its diagonal gives the
     per-wavelength error bars (see :func:`spectrum_errorbars`). A column with no
@@ -320,8 +324,9 @@ def spectrum_covariance(
 
     Matrix-free: for each channel it runs ``n_bands`` symmetric-positive-definite
     CG solves against the same weight-equilibrated normal operator as
-    :func:`lstsq`, so it never materializes ``H^T W H`` and scales to large IFS
-    grids when only a few spaxels are of interest. The channels and their unit
+    :func:`extract_spectra`, so it never materializes ``H^T W H``
+    and scales to large IFS grids when
+    only a few spaxels are of interest. The channels and their unit
     columns are looped with ``lax.map`` (not ``vmap``): vmapping an iterative
     solver batches its whole while-loop into one program whose compile time and
     memory grow with the batch, so ``lax.map`` keeps compilation bounded.
@@ -349,11 +354,11 @@ def spectrum_covariance(
         PrecisionError: x64 is unavailable or the dispersion operator is narrow.
     """
     require_float64("spectrum_covariance", renderer.ir.det_vals)
-    h_mono = renderer.H_mono
-    dtype = h_mono.data.dtype
+    dispersion_operator = renderer.dispersion_operator
+    dtype = dispersion_operator.data.dtype
     w, d = _equilibration(renderer, weights)
     return _covariance_blocks(
-        h_mono,
+        dispersion_operator,
         w,
         d,
         jnp.asarray(channels),
@@ -455,7 +460,7 @@ def _basis_fisher(renderer, cols, weights):
     """
     w = _pixel_weights(renderer, weights)
     flat = jnp.asarray(cols).reshape(cols.shape[0], -1)  # (n_basis, ncw)
-    pushed = _push_columns(renderer.H_mono, w, flat)  # (n_basis, ncw)
+    pushed = _push_columns(renderer.dispersion_operator, w, flat)  # (n_basis, ncw)
     fisher = flat @ pushed.T
     return 0.5 * (fisher + fisher.T)
 
@@ -514,7 +519,7 @@ def marginal_covariance(
             over a speckle mode cube stack. ``None`` (default) returns the
             conditional covariance.
         weights: Per-detector-pixel inverse noise variance ``1 / N`` (default
-            uniform), as for :func:`lstsq`.
+            uniform), as for :func:`extract_spectra`.
         nuisance_cov: Prior covariance of the nuisance coefficients: a full
             ``(n_nuisance, n_nuisance)`` matrix, a 1-D per-mode variance (the
             generator PSD), or ``None`` for an improper flat prior, which needs

@@ -1,3 +1,27 @@
+# Moving to the next major release
+
+## Renamed names
+
+| Before | After |
+| --- | --- |
+| `IFSRenderer.H_mono` | `IFSRenderer.dispersion_operator` |
+| `lstsq` | `extract_spectra` |
+
+Both are renames only; the values are unchanged bit for bit. `dispersion_operator` is still a
+read-only sparse view of `ir.det_vals`, which stays the one place the values live. Nothing
+else changes in the pytree. `spectrum_covariance`, `spectrum_errorbars` and the other
+extraction functions keep their names.
+
+```text
+# before
+op = renderer.H_mono
+cube = coronachrome.lstsq(renderer, detector)
+
+# after
+op = renderer.dispersion_operator
+cube = coronachrome.extract_spectra(renderer, detector)
+```
+
 # Moving from 2.0 to 3.0
 
 coronachrome 3.0 changes two things that a stored object or a hand-built intermediate

@@ -65,11 +65,11 @@ problem in full.)
 The two codes share this operator structure; their discretizations differ. CRISPY assembles and applies $H$
 implicitly, rebuilding the placed PSFlets inside the per-lenslet loop on every call.
 coronachrome assembles $H$ once, offline, into the Spatial Channel IR and a sparse
-`H_mono` matrix view of `ir.det_vals` (`build_ir`), and then applies it as a single matvec (`forward_spmv`).
+`dispersion_operator` matrix view of `ir.det_vals` (`build_ir`), and then applies it as a single matvec (`forward_spmv`).
 The `rebinDetector` step is not separate in coronachrome; the detector-pixel weights
 are baked into the footprint of $H$. Extraction matches the same way: CRISPY's
 `lstsqExtract` is least squares against the PSFlet basis, which is the least-squares
-inverse of the same $H$ (`lstsq`), and `intOptimalExtract` is the matched filter
+inverse of the same $H$ (`extract_spectra`), and `intOptimalExtract` is the matched filter
 (`matched_filter`).
 
 | CRISPY | coronachrome | relation |
@@ -79,7 +79,7 @@ inverse of the same $H$ (`lstsq`), and `intOptimalExtract` is the matched filter
 | `hires_arrs` PSFlet templates | analytic Gaussian / Moffat PSFlet | same role, the column shape; different source |
 | `distort` / wavecal centroids | dispersion-polynomial centroids | same analytic law; explicit origins differ |
 | `rebinDetector` | folded into the $H$ footprint weights | absorbed |
-| `lstsqExtract` | `lstsq` | least squares on the same $H$ |
+| `lstsqExtract` | `extract_spectra` | least squares on the same $H$ |
 | `intOptimalExtract` | `matched_filter` | matched filter on the same $H$ |
 
 ## Where the models differ

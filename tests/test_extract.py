@@ -21,7 +21,7 @@ from optixstuff.spectral import Band, Quadrature
 from coronachrome.build import build_ir, detector_centroids
 from coronachrome.extract import (
     detector_statistics,
-    lstsq,
+    extract_spectra,
     matched_filter,
     spectrum_covariance,
     spectrum_errorbars,
@@ -31,7 +31,7 @@ from coronachrome.render import IFSRenderer
 
 def _dense_normal(r, weights):
     """Dense weighted normal matrix A = H^T W H (ncw, ncw) for reference."""
-    hd = np.asarray(r.H_mono.todense())
+    hd = np.asarray(r.dispersion_operator.todense())
     w = np.ones(hd.shape[0]) if weights is None else np.asarray(weights).reshape(-1)
     return hd.T @ (w[:, None] * hd)
 
@@ -40,7 +40,7 @@ def test_matched_filter_correlates_with_truth():
     """The matched filter is strongly correlated with the injected spectra."""
     r, n_bands = make_renderer()
     z_true = jax.random.uniform(jax.random.PRNGKey(1), (r.ir.n_channels, n_bands))
-    detector = (r.H_mono @ z_true.reshape(-1)).reshape(r.ir.det_shape)
+    detector = (r.dispersion_operator @ z_true.reshape(-1)).reshape(r.ir.det_shape)
     z_hat = r.channel_spectra(
         matched_filter(
             r,
@@ -53,12 +53,12 @@ def test_matched_filter_correlates_with_truth():
 
 
 def test_lstsq_recovers_injected_spectra():
-    """Noiseless lstsq recovers an injected per-lenslet spectrum near-exactly."""
+    """Noiseless extraction recovers an injected per-lenslet spectrum near-exactly."""
     r, n_bands = make_renderer()
     z_true = jax.random.uniform(jax.random.PRNGKey(0), (r.ir.n_channels, n_bands))
-    detector = (r.H_mono @ z_true.reshape(-1)).reshape(r.ir.det_shape)
+    detector = (r.dispersion_operator @ z_true.reshape(-1)).reshape(r.ir.det_shape)
     z_hat = r.channel_spectra(
-        lstsq(
+        extract_spectra(
             r,
             r.detector_image(detector, "e"),
         )
@@ -71,23 +71,23 @@ def test_weighted_lstsq_recovers_spectra():
     """Per-detector-pixel weighting still recovers the noiseless spectrum."""
     r, n_bands = make_renderer()
     z_true = jax.random.uniform(jax.random.PRNGKey(2), (r.ir.n_channels, n_bands))
-    detector = (r.H_mono @ z_true.reshape(-1)).reshape(r.ir.det_shape)
+    detector = (r.dispersion_operator @ z_true.reshape(-1)).reshape(r.ir.det_shape)
     weights = 1.0 / jnp.clip(detector.reshape(-1), 1e-3, None)
     z_hat = r.channel_spectra(
-        lstsq(r, r.detector_image(detector, "e"), weights=weights)
+        extract_spectra(r, r.detector_image(detector, "e"), weights=weights)
     )
     assert jnp.allclose(z_hat, z_true, atol=1e-3)
 
 
 def test_lstsq_is_differentiable():
-    """Verify lstsq has finite gradients w.r.t. the detector (lineax stable grads)."""
+    """Verify extract_spectra has finite gradients w.r.t. the detector."""
     r, _n_bands = make_renderer()
     detector = jnp.ones(r.ir.det_shape)
 
     def loss(d):
         return jnp.sum(
             r.channel_spectra(
-                lstsq(
+                extract_spectra(
                     r,
                     r.detector_image(d, "e"),
                 )
@@ -108,23 +108,23 @@ def test_lstsq_robust_to_operator_scale():
     operator has det_vals of O(0.1), so in float32 that safeguard tripped and the
     solve returned NaN even though the operator is well-conditioned. Scaling the
     operator down here reproduces that small-eigenvalue regime in float64; column
-    equilibration inside lstsq keeps the solve well-scaled and scale-invariant.
+    equilibration inside extract_spectra keeps the solve well-scaled.
     """
     r, n_bands = make_renderer()
     s = 1e-6  # shrink the operator so the un-equilibrated normal eigenvalues ~ s^2
     rs = eqx.tree_at(lambda m: m.ir.det_vals, r, r.ir.det_vals * s)
     z_true = jax.random.uniform(jax.random.PRNGKey(7), (rs.ir.n_channels, n_bands))
-    detector = (rs.H_mono @ z_true.reshape(-1)).reshape(rs.ir.det_shape)
+    detector = (rs.dispersion_operator @ z_true.reshape(-1)).reshape(rs.ir.det_shape)
     # Data is ~s here, so converge on the relative tolerance only (atol=0).
     z_hat = rs.channel_spectra(
-        lstsq(rs, rs.detector_image(detector, "e"), rtol=1e-8, atol=0.0)
+        extract_spectra(rs, rs.detector_image(detector, "e"), rtol=1e-8, atol=0.0)
     )
     assert bool(jnp.all(jnp.isfinite(z_hat)))
     assert jnp.allclose(z_hat, z_true, atol=1e-6)
 
 
 def test_lstsq_damping_matches_dense_tikhonov():
-    """Damped lstsq equals the dense equilibrated Tikhonov solution.
+    """Damped extract_spectra equals the dense equilibrated Tikhonov solution.
 
     Solves z = D (D H^T W H D + damping I)^-1 D H^T W y, with D the column
     equilibration; the closed form is the reference.
@@ -132,11 +132,11 @@ def test_lstsq_damping_matches_dense_tikhonov():
     r, n_bands = make_renderer()
     ncw = r.ir.n_channels * n_bands
     z_true = jax.random.uniform(jax.random.PRNGKey(5), (r.ir.n_channels, n_bands))
-    detector = (r.H_mono @ z_true.reshape(-1)).reshape(r.ir.det_shape)
+    detector = (r.dispersion_operator @ z_true.reshape(-1)).reshape(r.ir.det_shape)
     y = np.asarray(detector).reshape(-1)
     damping = 1e-2
 
-    hd = np.asarray(r.H_mono.todense())
+    hd = np.asarray(r.dispersion_operator.todense())
     wdiag = (hd**2).sum(axis=0)  # diag(H^T H), W = I here
     d = 1.0 / np.sqrt(wdiag)
     dmat = d[:, None] * (hd.T @ hd) * d[None, :]  # D H^T H D (unit diagonal)
@@ -145,7 +145,7 @@ def test_lstsq_damping_matches_dense_tikhonov():
     z_ref = (d * zp).reshape(r.ir.n_channels, n_bands)
 
     z_hat = r.channel_spectra(
-        lstsq(r, r.detector_image(detector, "e"), damping=damping)
+        extract_spectra(r, r.detector_image(detector, "e"), damping=damping)
     )
     assert jnp.allclose(z_hat, z_ref, rtol=1e-4, atol=1e-6)
 
@@ -154,9 +154,13 @@ def test_lstsq_damping_shrinks_solution():
     """Positive damping biases the recovered spectrum toward zero (Tikhonov)."""
     r, n_bands = make_renderer()
     z_true = jax.random.uniform(jax.random.PRNGKey(6), (r.ir.n_channels, n_bands))
-    detector = (r.H_mono @ z_true.reshape(-1)).reshape(r.ir.det_shape)
-    z0 = r.channel_spectra(lstsq(r, r.detector_image(detector, "e"), damping=0.0))
-    z1 = r.channel_spectra(lstsq(r, r.detector_image(detector, "e"), damping=1e-1))
+    detector = (r.dispersion_operator @ z_true.reshape(-1)).reshape(r.ir.det_shape)
+    z0 = r.channel_spectra(
+        extract_spectra(r, r.detector_image(detector, "e"), damping=0.0)
+    )
+    z1 = r.channel_spectra(
+        extract_spectra(r, r.detector_image(detector, "e"), damping=1e-1)
+    )
     assert float(jnp.linalg.norm(z1)) < float(jnp.linalg.norm(z0))
     assert jnp.allclose(z0, z_true, atol=1e-4)  # undamped still recovers truth
 
@@ -167,18 +171,18 @@ def test_lstsq_refuses_negative_or_nonfinite_damping(damping):
     r, _ = make_renderer()
     detector = r.detector_image(jnp.zeros(r.ir.det_shape), "e")
     with pytest.raises(ValueError, match="damping"):
-        lstsq(r, detector, damping=damping)
+        extract_spectra(r, detector, damping=damping)
 
 
 def test_lstsq_recovers_sharp_dip_spaxel():
-    """A sharp absorption dip (O2-like) at one spaxel is recovered by lstsq."""
+    """A sharp absorption dip at one spaxel is recovered by extract_spectra."""
     r, n_bands = make_renderer(n_bands=15)
     ch = r.ir.n_channels // 2
     spec = jnp.ones(n_bands).at[11].set(0.05)  # deep dip at wavelength index 11
     z_true = jnp.ones((r.ir.n_channels, n_bands)).at[ch].set(spec)
-    detector = (r.H_mono @ z_true.reshape(-1)).reshape(r.ir.det_shape)
+    detector = (r.dispersion_operator @ z_true.reshape(-1)).reshape(r.ir.det_shape)
     z_hat = r.channel_spectra(
-        lstsq(
+        extract_spectra(
             r,
             r.detector_image(detector, "e"),
         )
@@ -263,7 +267,7 @@ def test_covariance_montecarlo_coverage():
     r, n_bands = make_renderer()
     ch = r.ir.n_channels // 2
     n_det = r.ir.det_shape[0] * r.ir.det_shape[1]
-    hd = np.asarray(r.H_mono.todense())  # W = I here
+    hd = np.asarray(r.dispersion_operator.todense())  # W = I here
     ainv = np.linalg.inv(hd.T @ hd)
     gls = ainv @ hd.T  # z_hat = G y
     base = ch * n_bands
@@ -335,7 +339,7 @@ def test_detector_variance_one_lenslet_one_band():
     cov = spectrum_covariance(r, weights=weights, channels=jnp.array([0]))
     assert jnp.allclose(cov[0, 0, 0], 107.0, rtol=7e-15, atol=0)
     signal = r.detector_image(jnp.zeros((3, 3)).at[1, 1].set(40.0), "e")
-    fitted = lstsq(r, signal, weights=weights)
+    fitted = extract_spectra(r, signal, weights=weights)
     assert fitted.grid == r.ir.lenslet_grid and fitted.measure == Measure.integral()
     assert fitted.quantity == "e"
     assert jnp.allclose(fitted.data[0, 0, 0], 40.0, rtol=7e-15, atol=0)
@@ -446,7 +450,7 @@ def test_matched_filter_recovers_flux_of_a_deeply_clipped_edge_column():
     r = _edgemake_renderer(-4.0, half=6)
     column = float((r.ir.det_vals**2).sum())
     assert 0 < column < 1e-12  # below the former absolute floor
-    detector = (r.H_mono @ jnp.array([10.0])).reshape(r.ir.det_shape)
+    detector = (r.dispersion_operator @ jnp.array([10.0])).reshape(r.ir.det_shape)
     cube = matched_filter(r, r.detector_image(detector, "e"))
     spectra = r.channel_spectra(cube)
     expected = spectra.dtype.type(10)
@@ -514,7 +518,7 @@ def test_extraction_support_at_float32_floor(tap, n_taps, inv_variance, supporte
         None if inv_variance is None else jnp.full(renderer.ir.det_shape, inv_variance)
     )
     expected = 1 / tap if supported else 0.0
-    for solve in (lstsq, eqx.filter_jit(lstsq)):
+    for solve in (extract_spectra, eqx.filter_jit(extract_spectra)):
         flux = solve(renderer, detector, weights).data.item()
         assert abs(flux - expected) <= ulps(8, detector.data.dtype.type(expected))
     if weights is None:
@@ -551,7 +555,7 @@ def test_covariance_derivative_at_zero_pixel_weight():
     assert first != second
 
     def variance(w):
-        weights = jnp.ones(renderer.H_mono.shape[0]).at[first].set(w)
+        weights = jnp.ones(renderer.dispersion_operator.shape[0]).at[first].set(w)
         return spectrum_covariance(renderer, weights, channels=[0])[0, 0, 0]
 
     evaluate = jax.value_and_grad(variance)
@@ -579,7 +583,7 @@ def test_a_column_with_no_support_is_removed_not_nan():
     r = IFSRenderer(eqx.tree_at(lambda ir: ir.det_vals, r.ir, dead))
     detector = r.detector_image(jnp.ones(r.ir.det_shape), "e")
     assert float(matched_filter(r, detector).data.sum()) == 0.0
-    assert float(lstsq(r, detector).data.sum()) == 0.0
+    assert float(extract_spectra(r, detector).data.sum()) == 0.0
 
 
 @pytest.mark.float64_only(reason="GLS spectrum covariance requires float64")
@@ -602,7 +606,7 @@ def _warm_and_count(call):
 
 
 def test_lstsq_second_call_compiles_nothing():
-    """Fails if lstsq compiles its solve again for other values at one shape.
+    """Fails if extract_spectra compiles its solve again for other values at one shape.
 
     Each call builds a fresh renderer, detector, weights and tolerance, so only
     a solve keyed on a closure or a value, not on the shapes, compiles again.
@@ -612,10 +616,12 @@ def test_lstsq_second_call_compiles_nothing():
         r, _ = make_renderer()
         rng = np.random.default_rng(seed)
         z = jnp.asarray(rng.uniform(0.5, 2.0, r.ir.n_channels * r.ir.n_bands))
-        detector = r.detector_image(r.H_mono @ z.astype(r.ir.det_vals.dtype), "e")
+        detector = r.detector_image(
+            r.dispersion_operator @ z.astype(r.ir.det_vals.dtype), "e"
+        )
         n_det = r.ir.det_shape[0] * r.ir.det_shape[1]
         weights = jnp.asarray(rng.uniform(0.5, 2.0, n_det), r.ir.det_vals.dtype)
-        return lstsq(
+        return extract_spectra(
             r, detector, weights=weights, damping=0.01 * seed, rtol=1e-6 * seed
         )
 
