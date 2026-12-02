@@ -92,10 +92,10 @@ def _leaves(ir):
 
 
 # Roundings allowed per float leaf, at the leaf's peak magnitude. Basis: a
-# cross-platform change in summation order. Measured on the Mac against the
-# stored leaves: exactly zero in both lanes (repeat runs agree), so 64 is a
-# margin for the platform change, not a measured maximum. A Linux maximum has
-# not been measured.
+# cross-platform change in summation order. Mac against the stored leaves:
+# exactly zero in both lanes (repeat runs agree). Linux runner: at most 8.0
+# roundings in float64 (``collection_overlap.sparse``) and 2.6 in float32
+# (``det_vals``); four times the larger is 32, inside 64, so 64 stays.
 _BOUND = PeakUlps(64)
 
 
