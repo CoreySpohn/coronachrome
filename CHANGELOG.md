@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.1](https://github.com/CoreySpohn/coronachrome/compare/v2.0.0...v2.0.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **coronachrome:** build the host IR geometry through hwoutils.host_build ([c818308](https://github.com/CoreySpohn/coronachrome/commit/c8183087e00e2e1e16f283dc86da787bfafcdbea))
+
 ## [2.0.0](https://github.com/CoreySpohn/coronachrome/compare/v1.1.0...v2.0.0) (2026-11-28)
 
 
