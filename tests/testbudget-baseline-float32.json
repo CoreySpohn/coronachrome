@@ -1,0 +1,36 @@
+{
+ "exec_s": 23.9,
+ "files": {
+  "tests/test_build.py": 932,
+  "tests/test_crispy_centroids.py": 43,
+  "tests/test_dispersion.py": 29,
+  "tests/test_extract.py": 579,
+  "tests/test_grids.py": 85,
+  "tests/test_ir.py": 8,
+  "tests/test_marginal.py": 140,
+  "tests/test_psflet.py": 186,
+  "tests/test_render.py": 522,
+  "tests/test_seam_psflet_pack.py": 220,
+  "tests/test_spectral.py": 2,
+  "tests/test_templates.py": 858,
+  "tests/test_viz.py": 270
+ },
+ "lane": "float32",
+ "lowered_kb": {
+  "tests/test_build.py": 2187,
+  "tests/test_crispy_centroids.py": 89,
+  "tests/test_dispersion.py": 65,
+  "tests/test_extract.py": 1670,
+  "tests/test_grids.py": 184,
+  "tests/test_ir.py": 17,
+  "tests/test_marginal.py": 316,
+  "tests/test_psflet.py": 411,
+  "tests/test_render.py": 1231,
+  "tests/test_seam_psflet_pack.py": 568,
+  "tests/test_spectral.py": 4,
+  "tests/test_templates.py": 2040,
+  "tests/test_viz.py": 646
+ },
+ "programs_total": 3874,
+ "unique_programs": 3730
+}

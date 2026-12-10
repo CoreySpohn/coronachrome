@@ -14,7 +14,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.leaves import canonical, is_traced
-from hwoutils.precision import like
+from hwoutils.precision import host_build, like
 from hwoutils.radial import get_center
 from optixstuff.disperser import LensletDisperser
 from optixstuff.grids import PixelGrid, footprint_overlap
@@ -387,10 +387,21 @@ def _(
         1.0,
     )
     sky_pitch, angle = float(disperser.sky_pitch_arcsec), float(disperser.angle_rad)
-    pack = None
+
     # The upstream builders and disperser evaluators return JAX arrays. Read
     # them at host precision before choosing support or differencing offsets.
-    with jax.enable_x64():  # precision-ok: concrete host-only IR setup
+    def build_geometry(
+        disperser,
+        bands,
+        fp_grid,
+        layout,
+        psflet_pack,
+        half,
+        quadrature_order,
+        sky_pitch,
+        angle,
+    ):
+        pack = None
         models = [disperser.throughput_element]
         if disperser.psflet_kind == "template":
             pack = _resolve_psflet_pack(disperser, psflet_pack)
@@ -416,6 +427,49 @@ def _(
             sky_pitch, angle, fp_grid.orientation
         )
         overlap = footprint_overlap(fp_grid, collection_grids)
+        return (
+            pack,
+            quadrature,
+            nodes,
+            xc,
+            yc,
+            field_idx,
+            throughput,
+            cx,
+            cy,
+            lenslet_grid,
+            lenslet_indices,
+            collection_grids,
+            overlap,
+        )
+
+    (
+        pack,
+        quadrature,
+        nodes,
+        xc,
+        yc,
+        field_idx,
+        throughput,
+        cx,
+        cy,
+        lenslet_grid,
+        lenslet_indices,
+        collection_grids,
+        overlap,
+    ) = host_build(
+        build_geometry,
+        disperser,
+        bands,
+        fp_grid,
+        layout,
+        psflet_pack,
+        half,
+        quadrature_order,
+        sky_pitch,
+        angle,
+        what="build_ir geometry",
+    )
 
     collection_overlap = canonical(overlap, precision=dtype)
     fp_px_per_lenslet = sky_pitch / fp_grid.pixel_area**0.5
