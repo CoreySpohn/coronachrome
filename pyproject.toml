@@ -93,7 +93,7 @@ markers = [
 
 [tool.testbudget]
 library = "coronachrome"
-mode = "report"
+mode = "enforce"
 unit_s = 5
 medium_s = 30
 slow_s = 300
