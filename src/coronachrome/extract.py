@@ -37,14 +37,15 @@ _CG_TOL = 1e-6  # tol: algorithm, CG stop: residual norm, relative and absolute 
 def detector_statistics(renderer, detector, electron_rates, plan):
     """Detector count mean/variance Images using the shared FramePlan contract.
 
-    Source bands illuminate the same physical pixels. Sum the signal and any
-    supplied variance over bands before applying detector noise once per pixel.
+    Source bands illuminate the same physical pixels. Sum the signal over
+    bands before applying detector noise once per pixel. Per-pixel rates carry
+    no separate variance record; that record belongs to a weighted aperture.
 
     Args:
         renderer: Renderer defining the detector grid.
         detector: Detector providing the count mean and variance.
         electron_rates: Band-integrated per-pixel electron rates with shape
-            (band, detector_y, detector_x) and optional variance rates.
+            (band, detector_y, detector_x).
         plan: FramePlan specifying exposure time and number of reads.
 
     Returns:
@@ -53,7 +54,7 @@ def detector_statistics(renderer, detector, electron_rates, plan):
 
     Raises:
         ValueError: Rates have the wrong carrier, are spectral, carry aperture
-            weights on the signal or variance, or disagree with detector geometry.
+            weights or a variance record, or disagree with detector geometry.
     """
     from optixstuff.rates import Rates
     from optixstuff.spectral import Band
@@ -64,11 +65,13 @@ def detector_statistics(renderer, detector, electron_rates, plan):
         )
     if electron_rates.spectral:
         raise ValueError("spectral electron rates: integrate over the bands first")
-    variance_rates = electron_rates.variance
-    if electron_rates.n_pix is not None or (
-        variance_rates is not None and variance_rates.n_pix is not None
-    ):
+    if electron_rates.n_pix is not None:
         raise ValueError("n_pix is undefined for per-pixel detector statistics")
+    if electron_rates.variance is not None:
+        raise ValueError(
+            "per-pixel detector statistics take no variance record; "
+            "a variance record describes a weighted aperture"
+        )
     shape = electron_rates.total().shape
     if len(shape) != 3 or shape[1:] != renderer.ir.det_shape:
         raise ValueError("electron_rates must have shape (band,detector_y,detector_x)")
@@ -77,21 +80,15 @@ def detector_statistics(renderer, detector, electron_rates, plan):
     bands = electron_rates.bands
     passband = (Band(min(b.low_nm for b in bands), max(b.high_nm for b in bands)),)
 
-    def collapse(record, variance=None):
-        return Rates(
-            passband,
-            record.carrier,
-            variance=variance,
-            **{
-                name: jnp.broadcast_to(getattr(record, name), shape).sum(
-                    axis=0, keepdims=True
-                )
-                for name in record.component_names()
-            },
-        )
-
-    collapsed = collapse(
-        electron_rates, None if variance_rates is None else collapse(variance_rates)
+    collapsed = Rates(
+        passband,
+        electron_rates.carrier,
+        **{
+            name: jnp.broadcast_to(getattr(electron_rates, name), shape).sum(
+                axis=0, keepdims=True
+            )
+            for name in electron_rates.component_names()
+        },
     )
     mean, variance = detector.mean_and_variance(collapsed, plan)
     return renderer.detector_image(mean[0], "e"), renderer.detector_image(

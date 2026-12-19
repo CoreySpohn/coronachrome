@@ -364,7 +364,7 @@ def detector_setup():
         ("photon", "photon"),
         ("spectral", "integrate over the bands first"),
         ("aperture", "n_pix"),
-        ("variance_aperture", "n_pix"),
+        ("variance_aperture", "variance record"),
     ],
 )
 def test_detector_statistics_refuses_invalid_rates(detector_setup, kind, message):
@@ -386,29 +386,20 @@ def test_detector_statistics_refuses_invalid_rates(detector_setup, kind, message
         detector_statistics(renderer, detector, rates, plan)
 
 
-def test_detector_statistics_sums_variance_components(detector_setup):
+def test_detector_statistics_sums_bands(detector_setup):
     """Detector moments equal hand-collapsed float64 moments bit for bit."""
     renderer, detector, plan = detector_setup
     bands = renderer.ir.bands
     signal = np.arange(2 * np.prod(detector.shape), dtype=np.float64).reshape(
         2, *detector.shape
     )
-    variance_planet = np.array([0.25, 1.5])[:, None, None]
-    rates = Rates(
-        bands,
-        "electron",
-        planet=signal,
-        variance=Rates(bands, "electron", planet=variance_planet, thermal=0.5),
-    )
+    rates = Rates(bands, "electron", planet=signal, thermal=0.5)
     passband = (Band(bands[0].low_nm, bands[-1].high_nm),)
-    variance_sum = np.broadcast_to(variance_planet + 0.5, signal.shape).sum(
-        0, keepdims=True
-    )
     hand = Rates(
         passband,
         "electron",
         planet=signal.sum(0, keepdims=True),
-        variance=Rates(passband, "electron", planet=variance_sum),
+        thermal=np.full((1, *detector.shape), 1.0),
     )
     expected_mean, expected_variance = detector.mean_and_variance(hand, plan)
     mean, variance = detector_statistics(renderer, detector, rates, plan)
