@@ -12,6 +12,7 @@ from optixstuff.disperser import LensletDisperser
 
 from coronachrome.build import build_ir
 from coronachrome.extract import (
+    _solve_spd,
     amplitude_basis,
     marginal_covariance,
     unmodeled_covariance,
@@ -250,3 +251,23 @@ def test_marginal_covariance_matches_monte_carlo():
     )
     mc_tol = 4.0 / np.sqrt(2.0 * (n_mc - 1))  # ~7% on a variance at 4 sigma
     assert np.allclose(empirical / closed, 1.0, atol=mc_tol)
+
+
+@pytest.mark.float64_only(reason="nuisance covariance requires float64")
+def test_nearly_singular_block():
+    """The difference mode has eigenvalue gap and reciprocal response.
+
+    A gap of 2^-24 costs about 24 bits of precision in the solve. Allow
+    eight times epsilon divided by the gap for the differentiated solve.
+    """
+    gap = 2.0**-24
+    mode = jnp.array([1.0, -1.0])
+
+    def response(delta):
+        block = jnp.eye(2) * delta + jnp.ones((2, 2))
+        return _solve_spd(block, mode)[0]
+
+    value, slope = jax.value_and_grad(response)(gap)
+    np.testing.assert_allclose(
+        [value, slope], [1 / gap, -1 / gap**2], rtol=8 * np.finfo(float).eps / gap
+    )

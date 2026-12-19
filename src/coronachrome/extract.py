@@ -374,6 +374,17 @@ def amplitude_basis(template, ir):
     return z[None] * eye[:, None, :]
 
 
+def _solve_spd(block, rhs):
+    """Solve a symmetric positive definite system by Cholesky factorization."""
+    factor = jnp.linalg.cholesky(block)
+    return jax.scipy.linalg.cho_solve((factor, True), rhs)
+
+
+def _spd_inverse(block):
+    """Return all columns of the covariance or precision matrix."""
+    return _solve_spd(block, jnp.eye(block.shape[0], dtype=block.dtype))
+
+
 def _prior_precision(nuisance_cov, n_nuisance, dtype):
     """Prior precision block from a covariance, a diagonal, or None (flat)."""
     if nuisance_cov is None:
@@ -381,7 +392,7 @@ def _prior_precision(nuisance_cov, n_nuisance, dtype):
     cov = jnp.asarray(nuisance_cov, dtype=dtype)
     if cov.ndim == 1:
         return jnp.diag(1.0 / cov)
-    return jnp.linalg.inv(cov)
+    return _spd_inverse(cov)
 
 
 def _prior_covariance(nuisance_cov, dtype):
@@ -483,10 +494,10 @@ def marginal_covariance(
     """
     require_float64("marginal_covariance", renderer.H_mono.data)
     if nuisance is None:
-        return jnp.linalg.inv(_basis_fisher(renderer, jnp.asarray(science), weights))
+        return _spd_inverse(_basis_fisher(renderer, jnp.asarray(science), weights))
     f_ss, f_sn, f_nn = _split_fisher(renderer, science, nuisance, weights)
     prec = f_nn + _prior_precision(nuisance_cov, f_nn.shape[0], f_nn.dtype)
-    return jnp.linalg.inv(f_ss - f_sn @ jnp.linalg.solve(prec, f_sn.T))
+    return _spd_inverse(f_ss - f_sn @ _solve_spd(prec, f_sn.T))
 
 
 def unmodeled_covariance(renderer, science, nuisance, weights=None, nuisance_cov=None):
@@ -524,7 +535,7 @@ def unmodeled_covariance(renderer, science, nuisance, weights=None, nuisance_cov
     require_float64("unmodeled_covariance", renderer.H_mono.data)
     f_ss, f_sn, _ = _split_fisher(renderer, science, nuisance, weights)
     prior_cov = _prior_covariance(nuisance_cov, f_ss.dtype)
-    conditional = jnp.linalg.inv(f_ss)
+    conditional = _spd_inverse(f_ss)
     sens = conditional @ f_sn
     return conditional + sens @ prior_cov @ sens.T
 
