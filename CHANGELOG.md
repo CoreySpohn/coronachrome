@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.0.1](https://github.com/CoreySpohn/coronachrome/compare/v2.0.0...v2.0.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **coronachrome:** build the host IR geometry through hwoutils.host_build ([c818308](https://github.com/CoreySpohn/coronachrome/commit/c8183087e00e2e1e16f283dc86da787bfafcdbea))
+* **extract:** solve positive definite covariance blocks by Cholesky factorization ([5d4fc33](https://github.com/CoreySpohn/coronachrome/commit/5d4fc335c8b8ad785b8b35d677220caa6bbbfe17))
+
 ## [2.0.0](https://github.com/CoreySpohn/coronachrome/compare/v1.1.0...v2.0.0) (2026-11-28)
 
 
