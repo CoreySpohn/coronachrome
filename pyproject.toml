@@ -16,7 +16,7 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Topic :: Scientific/Engineering :: Astronomy",
 ]
-dependencies = ["jax>=0.8.1", "equinox>=0.13.2", "lineax>=0.1.0", "numpy>=2.0", "optixstuff>=8.0.0", "hwoutils[jax]>=4.0.0"]
+dependencies = ["jax>=0.12.1", "equinox>=0.13.3", "lineax>=0.1.0", "numpy>=2.2", "optixstuff>=8.0.0", "hwoutils[jax]>=4.0.0"]
 
 [project.optional-dependencies]
 dev = ["pre-commit>=3.6"]
@@ -50,7 +50,7 @@ test = [
 # eyepiece>=0.4.0 carries PlotResult, imshow_log, imshow_diverging,
 # SourceStyles and record; hwostyle>=1.4.0 carries the semantic cmaps
 # (readouts) that coronachrome.viz reads directly.
-viz = ["eyepiece>=0.16.0", "hwostyle>=1.4.0", "matplotlib>=3.11"]
+viz = ["eyepiece>=1.0.0", "hwostyle>=1.4.0", "matplotlib>=3.11"]
 
 [project.urls]
 Homepage = "https://github.com/CoreySpohn/coronachrome"
