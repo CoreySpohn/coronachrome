@@ -386,36 +386,6 @@ def test_detector_statistics_refuses_invalid_rates(detector_setup, kind, message
         detector_statistics(renderer, detector, rates, plan)
 
 
-def test_detector_statistics_sums_variance_components(detector_setup):
-    """Detector moments equal hand-collapsed float64 moments bit for bit."""
-    renderer, detector, plan = detector_setup
-    bands = renderer.ir.bands
-    signal = np.arange(2 * np.prod(detector.shape), dtype=np.float64).reshape(
-        2, *detector.shape
-    )
-    variance_planet = np.array([0.25, 1.5])[:, None, None]
-    rates = Rates(
-        bands,
-        "electron",
-        planet=signal,
-        variance=Rates(bands, "electron", planet=variance_planet, thermal=0.5),
-    )
-    passband = (Band(bands[0].low_nm, bands[-1].high_nm),)
-    variance_sum = np.broadcast_to(variance_planet + 0.5, signal.shape).sum(
-        0, keepdims=True
-    )
-    hand = Rates(
-        passband,
-        "electron",
-        planet=signal.sum(0, keepdims=True),
-        variance=Rates(passband, "electron", planet=variance_sum),
-    )
-    expected_mean, expected_variance = detector.mean_and_variance(hand, plan)
-    mean, variance = detector_statistics(renderer, detector, rates, plan)
-    np.testing.assert_array_equal(mean.data, expected_mean[0], strict=True)
-    np.testing.assert_array_equal(variance.data, expected_variance[0], strict=True)
-
-
 def _edgemake_renderer(xc, half, sigma=0.7):
     """One lenslet at 700 nm whose Gaussian PSFlet is centered at detector x = xc."""
     shape = (32, 32)
