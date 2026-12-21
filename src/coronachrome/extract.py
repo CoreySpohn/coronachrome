@@ -22,6 +22,7 @@ import lineax as lx
 from hwoutils.leaves import require_range
 from hwoutils.numerics import COARSEST
 from hwoutils.precision import require_float64
+from hwoutils.quadratic import Quadratic
 from optixstuff.grids import Image
 
 from coronachrome.render import spatial_sample
@@ -472,16 +473,12 @@ def _push_columns(h, w, flat):
     return jax.lax.map(normal, flat)
 
 
-def _split_fisher(renderer, science, nuisance, weights):
-    """Fisher blocks of the stacked (science, nuisance) basis."""
-    n_sci = science.shape[0]
-    stacked = jnp.concatenate([jnp.asarray(science), jnp.asarray(nuisance)], axis=0)
-    fisher = _basis_fisher(renderer, stacked, weights)
-    return (
-        fisher[:n_sci, :n_sci],
-        fisher[:n_sci, n_sci:],
-        fisher[n_sci:, n_sci:],
-    )
+def _basis_model(renderer, science, nuisance, weights):
+    """Retain the product form so detector memory stays independent of basis size."""
+    cols = jnp.asarray(science)
+    if nuisance is not None:
+        cols = jnp.concatenate((cols, jnp.asarray(nuisance)), axis=0)
+    return Quadratic.from_information(_basis_fisher(renderer, cols, weights))
 
 
 def marginal_covariance(
@@ -532,11 +529,14 @@ def marginal_covariance(
         PrecisionError: x64 is unavailable or the dispersion operator is narrow.
     """
     require_float64("marginal_covariance", renderer.ir.det_vals)
+    model = _basis_model(renderer, science, nuisance, weights)
     if nuisance is None:
-        return jnp.linalg.inv(_basis_fisher(renderer, jnp.asarray(science), weights))
-    f_ss, f_sn, f_nn = _split_fisher(renderer, science, nuisance, weights)
-    prec = f_nn + _prior_precision(nuisance_cov, f_nn.shape[0], f_nn.dtype)
-    return jnp.linalg.inv(f_ss - f_sn @ jnp.linalg.solve(prec, f_sn.T))
+        return model.covariance()
+    n = science.shape[0]
+    if nuisance_cov is not None:
+        precision = _prior_precision(nuisance_cov, model.g.size - n, model.g.dtype)
+        model = Quadratic.from_information(model.H.at[n:, n:].add(precision))
+    return model.marginalize(tuple(range(n))).covariance()
 
 
 def unmodeled_covariance(renderer, science, nuisance, weights=None, nuisance_cov=None):
@@ -572,10 +572,11 @@ def unmodeled_covariance(renderer, science, nuisance, weights=None, nuisance_cov
         PrecisionError: x64 is unavailable or the dispersion operator is narrow.
     """
     require_float64("unmodeled_covariance", renderer.ir.det_vals)
-    f_ss, f_sn, _ = _split_fisher(renderer, science, nuisance, weights)
-    prior_cov = _prior_covariance(nuisance_cov, f_ss.dtype)
-    conditional = jnp.linalg.inv(f_ss)
-    sens = conditional @ f_sn
+    model = _basis_model(renderer, science, nuisance, weights)
+    n = science.shape[0]
+    prior_cov = _prior_covariance(nuisance_cov, model.g.dtype)
+    conditional = model.condition(tuple(range(n))).covariance()
+    sens = conditional @ model.H[:n, n:]
     return conditional + sens @ prior_cov @ sens.T
 
 
