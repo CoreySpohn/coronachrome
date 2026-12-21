@@ -607,3 +607,15 @@ def test_uniform_array_clipped_flux():
     np.testing.assert_allclose(
         counts, 3 * flux_per_lenslet, rtol=tol + _footprint_sum_roundoff(ir, 1), atol=0
     )
+
+
+@pytest.mark.parametrize("kind", ["hex", "wide"])
+def test_refuse_overlapping_or_truncated_collection(kind):
+    """Fails if the operator double counts a cell or clips a dispersed band."""
+    grid = sky_grid((12, 12))
+    if kind == "hex":
+        with pytest.raises(ValueError, match="hex"):
+            build_ir(_disp(3, grid_kind="hex"), (Band(659, 661),), grid)
+    else:
+        with pytest.raises(ValueError, match="footprint"):
+            build_ir(_disp(1), (Band(594, 726),), grid)

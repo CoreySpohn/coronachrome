@@ -323,7 +323,7 @@ viz.plot_channel_covariance(
 plt.show()
 ```
 
-Hex layouts retain square collection cells at staggered centres, integrated by
-the same sparse overlap matrix. The square cells overlap; this is not a physical
-hexagonal-aperture model. Extracted hex Images pack the same centres onto an
-axial grid with unused pixels zero. Packing does not redefine collection area.
+Only square lenslet arrays support light collection. `build_ir` refuses hex
+layouts because square apertures at staggered centres overlap. It also refuses a
+band whose trace leaves the footprint at a band edge or integration node. Split
+the band or increase `half` to cover it.

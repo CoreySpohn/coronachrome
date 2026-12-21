@@ -20,7 +20,7 @@ from coronachrome.extract import amplitude_basis
 from coronachrome.render import IFSRenderer, spatial_sample
 
 
-def _renderer(n=6, n_bands=5, fp=(64, 64), *, grid_kind="square", step=0.1):
+def _renderer(n=6, n_bands=5, fp=(64, 64), *, step=0.1):
     disp = LensletDisperser(
         pitch_m=174e-6,
         sky_pitch_arcsec=0.2,
@@ -31,7 +31,7 @@ def _renderer(n=6, n_bands=5, fp=(64, 64), *, grid_kind="square", step=0.1):
         dispersion_coeffs=jnp.array([100.0, 0.0]),
         psflet_params=jnp.array([0.7]),
         psflet_ref_nm=660.0,
-        grid_kind=grid_kind,
+        grid_kind="square",
         n_lenslets=n,
         psflet_kind="gaussian",
         detector_shape=(256, 256),
@@ -99,20 +99,6 @@ def test_dispersion_operator_matches_spmv():
     z = spatial_sample(focal_image(cube, ir.fp_grid), ir)
     direct = (r.dispersion_operator @ z.reshape(-1)).reshape(ir.det_shape)
     assert jnp.allclose(direct, r.forward_spmv(focal_image(cube, r.ir.fp_grid)).data)
-
-
-def test_streaming_matches_spmv():
-    """Streaming scatter-add forward equals the BCOO spmv forward."""
-    r, _ir, fp, n_bands = _renderer()
-    key_cube = jnp.arange(n_bands * fp[0] * fp[1], dtype=float).reshape(
-        n_bands, fp[0], fp[1]
-    )
-    cube = jnp.sin(key_cube)
-    assert jnp.allclose(
-        r.forward_streaming(focal_image(cube, r.ir.fp_grid)).data,
-        r.forward_spmv(focal_image(cube, r.ir.fp_grid)).data,
-        atol=1e-9,
-    )
 
 
 def test_adjoint_dot_product_identity():
@@ -241,7 +227,7 @@ def test_end_to_end_point_source_lands_on_detector():
     )
 
 
-def test_hex_grid_pipeline_streaming_matches_spmv():
+def test_square_grid_pipeline_streaming_matches_spmv():
     """Square cell flux and streaming agree with the area and sparse references.
 
     Cell roundoff covers up to 16 overlaps of a rotated two-pixel square and
@@ -249,26 +235,7 @@ def test_hex_grid_pipeline_streaming_matches_spmv():
     The detector comparison budgets two products and two sums per contributor
     at the local sum of absolute contributions, including signed cancellation.
     """
-    disp = LensletDisperser(
-        pitch_m=174e-6,
-        sky_pitch_arcsec=0.2,
-        pixsize_m=13e-6,
-        angle_rad=float(jnp.arcsin(1.0 / jnp.sqrt(5.0))),
-        lam_ref_nm=660.0,
-        pix_per_reselt=2.0,
-        dispersion_coeffs=jnp.array([100.0, 0.0]),
-        psflet_params=jnp.array([0.7]),
-        psflet_ref_nm=660.0,
-        grid_kind="hex",
-        n_lenslets=6,
-        psflet_kind="gaussian",
-        detector_shape=(256, 256),
-    )
-    lam = jnp.linspace(640.0, 680.0, 5)
-    r = IFSRenderer(
-        build_ir(disp, fp_grid=sky_grid((64, 64), 0.2 / (2.0)), bands=bands_at(lam))
-    )
-    # Square collection cells retain area .2**2, despite axial output packing.
+    r, _, _, _ = _renderer()
     density = focal_image(
         jnp.full((5, 64, 64), 100.0), r.ir.fp_grid, measure=Measure.density("grid")
     )
@@ -288,41 +255,29 @@ def test_hex_grid_pipeline_streaming_matches_spmv():
 
 
 @vv.case("ifs-geometry", "code-verification")
-@pytest.mark.parametrize("n,grid_kind", [(6, "square"), (5, "square"), (5, "hex")])
-def test_spatial_sample_integrates_cell_area(n, grid_kind):
+@pytest.mark.parametrize("n", [6, 5])
+def test_spatial_sample_integrates_cell_area(n):
     """Fails if rotated collection uses deposition instead of aperture area.
 
     Independent half-plane vertex enumeration checks every clipped edge;
     interior cells have area .04 arcsec^2. The full-cell flux sets the
     roundoff scale, with 16 overlap contributions, four weight and area
     operations, 24 for four clipping edges, and eight for polygon area.
-    Even/odd square origins and staggered square apertures are exercised.
+    Both even and odd square origins are exercised.
     """
     angle = np.arcsin(1 / np.sqrt(5))
     rotation = np.array(
         [[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]]
     )
     # Derive channel centres without production layout/geometry helpers.
-    if grid_kind == "square":
-        centres = [
-            (x - (n - 1) / 2, y - (n - 1) / 2) for x in range(n) for y in range(n)
-        ]
-    else:
-        centres = [
-            (
-                x - (n - 1) / 2 + (y % 2) / 2 - (n // 2) / (2 * n),
-                (y - (n - 1) / 2) * np.sqrt(3) / 2,
-            )
-            for y in range(n)
-            for x in range(n)
-        ]
+    centres = [(x - (n - 1) / 2, y - (n - 1) / 2) for x in range(n) for y in range(n)]
     centres = 0.2 * np.array(centres) @ rotation.T
     for size in (64, 2 * n):
         if size == 64:
-            _, ir, _, _ = _renderer(n, 2, (size, size), grid_kind=grid_kind)
+            _, ir, _, _ = _renderer(n, 2, (size, size))
         else:
             with pytest.warns(UserWarning, match="extend past"):
-                _, ir, _, _ = _renderer(n, 2, (size, size), grid_kind=grid_kind)
+                _, ir, _, _ = _renderer(n, 2, (size, size))
         half_width = size * 0.1 / 2
         areas = np.array(
             [

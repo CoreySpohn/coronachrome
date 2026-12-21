@@ -336,12 +336,28 @@ def _host_geometry(
     quadrature = Quadrature.build(bands, *models, order=quadrature_order)
     nodes = np.asarray(quadrature.nodes_nm).ravel()
     centers = [band.geometric_center_nm for band in bands]
-    waves = np.concatenate((centers, nodes))
+    edges = [(band.low_nm, band.high_nm) for band in bands]
+    waves = np.concatenate((centers, nodes, np.ravel(edges)))
     host_dtype = np.dtype(np.float64)
     positions = layout.positions(dtype=host_dtype)
     xc, yc, field_idx = _placement_centroids(
         disperser, positions, waves, pack, host_dtype
     )
+    # Each trace is sampled on one fixed set of pixels about the rounded
+    # center. Check both edges even when the quadrature has just one node.
+    n = len(bands)
+    for axis in (xc, yc):
+        origin = np.rint(np.asarray(axis[:, :n]))[..., None]
+        limits = np.asarray(axis[:, -2 * n :]).reshape(len(positions), n, 2)
+        samples = np.asarray(axis[:, n : -2 * n]).reshape(len(positions), n, -1)
+        if np.any(abs(limits - origin) > half + 0.5) or np.any(
+            (abs(samples - origin) > half + 0.5) & np.asarray(quadrature.active)
+        ):
+            raise ValueError(
+                f"dispersed band exceeds the {2 * half + 1}-pixel footprint; "
+                "split the band or increase half"
+            )
+    xc, yc = xc[:, : -2 * n], yc[:, : -2 * n]
     throughput = np.asarray(disperser.throughput(nodes), dtype=host_dtype).reshape(
         quadrature.nodes_nm.shape
     )

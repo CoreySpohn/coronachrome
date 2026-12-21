@@ -139,34 +139,19 @@ class LensletLayout:
         ), indices
 
     def collection_grids(self, pitch_arcsec, angle_rad, orientation):
-        """Square collection-cell grids; hex centres retain square apertures.
+        """Collection apertures for a square lenslet array.
 
-        Square mode uses one grid. Hex mode describes each staggered row on its
-        own rectangular grid, preserving the historical square collection
-        cells (not hexagonal Voronoi apertures). The axial output grid only
-        represents the sample centres and does not change the aperture area.
+        Args:
+            pitch_arcsec: Lenslet pitch on the sky.
+            angle_rad: Rotation of the array.
+            orientation: Sky orientation of the focal grid.
+
+        Returns:
+            A single grid of disjoint square apertures.
         """
-        if self.grid_kind == "square":
-            return (self.image_geometry(pitch_arcsec, angle_rad, orientation)[0],)
-        n = self.n_lenslets
-        origin = get_center((n, n))[0]
-        stagger = (n // 2) / (2 * n)
-        (ax, ay), (bx, by) = (
-            rotate(1.0, 0.0, float(angle_rad)),
-            rotate(0.0, 1.0, float(angle_rad)),
-        )
-        basis = (
-            (pitch_arcsec * ax, pitch_arcsec * bx),
-            (pitch_arcsec * ay, pitch_arcsec * by),
-        )
-        return tuple(
-            PixelGrid(
-                (1, n),
-                origin - 0.5 * (row % 2) + stagger,
-                -(row - origin) * math.sqrt(3) / 2,
-                basis,
-                "arcsec",
-                orientation=orientation,
+        if self.grid_kind == "hex":
+            raise ValueError(
+                "hex lenslets have overlapping square apertures; "
+                "use a square layout for light collection"
             )
-            for row in range(n)
-        )
+        return (self.image_geometry(pitch_arcsec, angle_rad, orientation)[0],)

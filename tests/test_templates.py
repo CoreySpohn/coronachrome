@@ -487,12 +487,12 @@ def test_zero_template_on_detector_is_not_clipping():
         field_xy=jnp.zeros((1, 2)),
         template_origin=TEMPLATE_ORIGIN,
     )
-    ir = build_ir(
-        _disp(1, psflet_kind="template"),
-        (Band(650, 670),),
-        sky_grid((4, 4)),
-        half=1,
-        psflet_pack=pack,
-        quadrature_order=1,
+    model = _disp(1, psflet_kind="template")
+    options = dict(
+        fp_grid=sky_grid((4, 4)), half=1, psflet_pack=pack, quadrature_order=1
     )
+    # One quadrature node misses both edges of a trace wider than three pixels.
+    with pytest.raises(ValueError, match="footprint"):
+        build_ir(model, (Band(650, 670),), **options)
+    ir = build_ir(model, (Band(655, 665),), **options)
     assert not np.any(ir.det_vals)

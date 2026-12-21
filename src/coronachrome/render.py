@@ -32,8 +32,7 @@ def spatial_sample(cube: Image, ir: SpatialChannelIR):
     """Return band-integrated lenslet flux (n_channels,n_bands).
 
     Integrate piecewise-constant focal pixels over each collection cell.
-    Outside the focal grid the density is zero. Square layouts enumerate
-    channels x-major, while hex layouts enumerate cells in row order.
+    Outside the focal grid the density is zero. Channels are x-major.
 
     Args:
         cube: Focal-plane Image with one integrated plane per IR band.
@@ -48,10 +47,10 @@ def spatial_sample(cube: Image, ir: SpatialChannelIR):
     if cube.grid != ir.fp_grid:
         raise ValueError("cube grid must match the IR focal-plane grid")
     _check_band_axis(cube, ir)
+    if ir.layout.grid_kind == "hex":
+        raise ValueError("hex apertures overlap; rebuild with a square layout")
     flux = integrate_footprints(cube, ir.collection_overlap)
-    if ir.layout.grid_kind == "square":
-        flux = flux[:, ir.lenslet_indices]
-    return flux.T
+    return flux[:, ir.lenslet_indices].T
 
 
 class IFSRenderer(eqx.Module):

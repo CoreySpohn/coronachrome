@@ -1,4 +1,4 @@
-"""Pin of the compiled operator leaves for three build fixtures.
+"""Pin of the compiled operator leaves for two build fixtures.
 
 The stored arrays are the CPU output of the builder, one set per precision
 lane. Integer and boolean leaves must match exactly. Float leaves are held to
@@ -20,7 +20,7 @@ from optixstuff.psflet_pack import TEMPLATE_ORIGIN, PsfletPack
 from optixstuff.spectral import Band
 from test_build import _disp
 
-from coronachrome import LensletLayout, build_ir
+from coronachrome import build_ir
 
 GOLDEN = Path(__file__).parent / "data" / "build_ir_leaves.npz"
 
@@ -42,26 +42,6 @@ def _gaussian_square():
     return build_ir(disp, bands_at([640, 660, 680]), sky_grid((24, 24)), half=2)
 
 
-def _moffat_hex():
-    disp = _disp(
-        4,
-        grid_kind="hex",
-        angle_rad=-0.2,
-        psflet_kind="moffat",
-        psflet_params=jnp.array([1.4, 2.5]),
-        dispersion_coeffs=jnp.array([30.0, 0.0]),
-    )
-    bands = (Band(630, 650), Band(650, 680))
-    return build_ir(
-        disp,
-        bands,
-        sky_grid((24, 24)),
-        half=3,
-        quadrature_order=3,
-        layout=LensletLayout(4, "hex"),
-    )
-
-
 def _template():
     disp = _disp(
         4,
@@ -77,7 +57,6 @@ def _template():
 
 FIXTURES = {
     "gaussian_square": _gaussian_square,
-    "moffat_hex": _moffat_hex,
     "template": _template,
 }
 
@@ -100,7 +79,7 @@ _BOUND = PeakUlps(64)
 
 
 # One test holds every fixture, because the stored file is checked as a whole;
-# the three builds take about 5 s together, so it is a medium test.
+# the two builds take about 5 s together, so it is a medium test.
 @pytest.mark.medium
 def test_build_ir_leaves_match_stored(precision):
     """Every operator leaf equals the stored CPU output, floats to round-off."""
