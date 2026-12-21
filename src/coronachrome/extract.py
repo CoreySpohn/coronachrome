@@ -19,7 +19,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import lineax as lx
-from hwoutils.leaves import require_range
+from hwoutils.leaves import is_traced, require_range
 from hwoutils.numerics import COARSEST
 from hwoutils.precision import require_float64
 from hwoutils.quadratic import Quadratic
@@ -45,7 +45,8 @@ def detector_statistics(renderer, detector, electron_rates, plan):
         renderer: Renderer defining the detector grid.
         detector: Detector providing the count mean and variance.
         electron_rates: Band-integrated per-pixel electron rates with shape
-            (band, detector_y, detector_x).
+            (band, detector_y, detector_x). Supply fully supported raw rates
+            with zero status. Bare detector images cannot retain trial flags.
         plan: FramePlan specifying exposure time and number of reads.
 
     Returns:
@@ -67,6 +68,23 @@ def detector_statistics(renderer, detector, electron_rates, plan):
         raise ValueError("spectral electron rates: integrate over the bands first")
     if electron_rates.n_pix is not None or electron_rates.variance is not None:
         raise ValueError("n_pix is undefined for per-pixel detector statistics")
+    if electron_rates.frame != "raw":
+        raise ValueError(
+            "detector statistics require raw rates; supply rates before the "
+            "detector frame is applied"
+        )
+    if (
+        electron_rates.supported is not None
+        or electron_rates.static_supported is not None
+    ):
+        raise ValueError(
+            "detector statistics cannot retain support masks; use a fully "
+            "covered detector grid with unmasked rates"
+        )
+    status = electron_rates.status
+    message = "nonzero rate status; resolve the failed trial before extraction"
+    if not is_traced(status) and int(status):
+        raise ValueError(message)
     shape = electron_rates.total().shape
     if len(shape) != 3 or shape[1:] != renderer.ir.det_shape:
         raise ValueError("electron_rates must have shape (band,detector_y,detector_x)")
@@ -78,6 +96,8 @@ def detector_statistics(renderer, detector, electron_rates, plan):
     collapsed = Rates(
         passband,
         electron_rates.carrier,
+        status=status,
+        frame=electron_rates.frame,
         **{
             name: jnp.broadcast_to(getattr(electron_rates, name), shape).sum(
                 axis=0, keepdims=True
@@ -86,6 +106,8 @@ def detector_statistics(renderer, detector, electron_rates, plan):
         },
     )
     mean, variance = detector.mean_and_variance(collapsed, plan)
+    if is_traced(status):
+        mean, variance = eqx.error_if((mean, variance), status != 0, message)
     return renderer.detector_image(mean[0], "e"), renderer.detector_image(
         variance[0], "e^2"
     )

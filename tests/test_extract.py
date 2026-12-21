@@ -17,11 +17,13 @@ from optixstuff.exposure import FramePlan
 from optixstuff.grids import Measure
 from optixstuff.rates import Rates
 from optixstuff.spectral import Band, Quadrature
+from optixstuff.status import NONFINITE
 
 from coronachrome.build import build_ir, detector_centroids
 from coronachrome.extract import (
     detector_statistics,
     extract_spectra,
+    extraction_weights,
     matched_filter,
     spectrum_covariance,
     spectrum_errorbars,
@@ -299,8 +301,6 @@ def test_detector_variance_one_lenslet_one_band():
     mean=44.5 e; variance=2*44.5+2*9=107 e^2. GLS variance is 107.
     Tolerance is 32 eps for one scalar solve, not a noise realization.
     """
-    from coronachrome import extraction_weights
-
     disperser = LensletDisperser(
         pitch_m=130e-6,
         pixsize_m=13e-6,
@@ -365,6 +365,9 @@ def detector_setup():
         ("spectral", "integrate over the bands first"),
         ("aperture", "n_pix"),
         ("variance_aperture", "n_pix"),
+        ("status", "status"),
+        ("supported", "support"),
+        ("frame", "frame"),
     ],
 )
 def test_detector_statistics_refuses_invalid_rates(detector_setup, kind, message):
@@ -378,12 +381,22 @@ def test_detector_statistics_refuses_invalid_rates(detector_setup, kind, message
         "photon" if kind == "photon" else "electron",
         planet=jnp.ones((*leading, *detector.shape)),
         n_pix=1 if kind == "aperture" else None,
+        status=NONFINITE if kind == "status" else 0,
+        supported=jnp.zeros((*leading, *detector.shape), bool)
+        if kind == "supported"
+        else None,
+        frame="detector" if kind == "frame" else "raw",
         variance=Rates(bands, "electron", n_pix=1)
         if kind == "variance_aperture"
         else None,
     )
     with pytest.raises(ValueError, match=message):
         detector_statistics(renderer, detector, rates, plan)
+    if kind == "status":
+        with pytest.raises(eqx.EquinoxRuntimeError, match=message):
+            eqx.filter_jit(extraction_weights)(
+                renderer, detector, rates, plan
+            ).data.block_until_ready()
 
 
 def _edgemake_renderer(xc, half, sigma=0.7):
