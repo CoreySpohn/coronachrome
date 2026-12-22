@@ -31,9 +31,9 @@ def bench():
     of the background that is known to 20 percent only.
     """
     camera = LensletSpectrograph(
-        BAND, 5, 0.01, 174.0, math.atan(0.5), [1300.0, 0.0], 660.0, 11.0
+        BAND, 5, 0.01, 174.0, math.atan(0.5), [1300.0, 0.0], 660.0, 11.0, 13.0
     )
-    grid = PixelGrid.regular(SHAPE, 13 * camera.arcsec_per_um, "arcsec")
+    grid = PixelGrid.regular(SHAPE, camera.pixel_arcsec, "arcsec")
     rule, cells = camera.rule(BAND), camera.cells()
     x, y = cells.coordinates()
     data = jnp.exp(-((x - 0.002) ** 2 + (y + 0.003) ** 2) / (2 * 0.009**2))
@@ -70,13 +70,20 @@ def law_of(bench, held=0.0):
     )
 
 
-def measure(bench, law, data, status=None, **changes):
+def image_of(response, words=0):
+    """The images of a response at each node, as the camera gives them."""
+    grid = PixelGrid.regular(SHAPE, 1.0, "arcsec")
+    return Image(np.moveaxis(response, -1, 0), words, grid, ("node",), "total")
+
+
+def measure(bench, law, data, status=None, words=0, **changes):
     """Measure the source of the bench in one frame."""
     nodes, response, basis, *_ = bench
     status = np.zeros((1, *SHAPE), np.int32) if status is None else status
     given = dict(nodes_nm=nodes, windows_s=(0.0, 60.0), parents=("one",)) | changes
     basis = given.pop("basis", basis)
-    return measure_spectrum(law, data, status, response[None], basis, **given)
+    images = [image_of(response, words)]
+    return measure_spectrum(law, data, status, images, basis, **given)
 
 
 @vv.case("spectrum-likelihood", "code-verification")
@@ -161,30 +168,86 @@ def test_the_errors_are_the_scatter(bench):
 
 
 def test_what_the_data_do_not_hold(bench):
-    """Fails if equal channels get finite errors, or an unknown model gets a score."""
-    _, response, basis, flux, pattern = bench
+    """Fails if equal or dark channels get finite errors, or if unknown pixels count."""
+    nodes, response, basis, flux, pattern = bench
     data = (pattern + response @ flux)[None]
     twice = np.concatenate([basis, basis[:, :1]], axis=1)
     factor = measure(bench, law_of(bench), data, basis=twice).factor
     np.testing.assert_array_equal(factor.flat(), [True, *[False] * 8, True])
+    dark = np.where(basis[:, 0], 0.0, response)
+    factor = measure((nodes, dark, basis, flux, pattern), law_of(bench), data).factor
+    np.testing.assert_array_equal(factor.flat(), [True, *[False] * 8])
+    assert np.all(np.isfinite(factor.rows))
     law = law_of(bench)
     law = replace(law, status=law.status.at[0, 28, 35].set(PIXEL_UNKNOWN))
     refused = measure(bench, law, data).factor
     assert refused.constant == -np.inf and np.all(np.isfinite(refused.rows))
+    # A pixel that one node of the response does not know is no pixel at all.
+    words = np.zeros((nodes.size, *SHAPE), np.int32)
+    words[3, 28, 35] = PIXEL_UNKNOWN
+    kept = np.array(data)
+    kept[0, 28, 35] += 1e3
+    marked = measure(bench, law_of(bench), kept, words=words).factor
+    status = np.any(words, axis=0)[None] * np.int32(REJECTED)
+    left_out = measure(bench, law_of(bench), data, status).factor
+    np.testing.assert_allclose(marked.rhs, left_out.rhs, atol=1e-9)
+    np.testing.assert_allclose(marked.constant, left_out.constant, rtol=1e-12)
+
+
+def test_each_exposure_has_its_own_response(bench):
+    """Two frames with the source at two places give the sum of what each one says.
+
+    Fails if the images of the exposures are swapped, or if one serves for both.
+    """
+    nodes, response, basis, flux, pattern = bench
+    nothing = Gaussian((), jnp.zeros(0), jnp.zeros((0, 0)))
+    responses = [response, np.roll(response, (9, -4), (0, 1))]
+    means = np.stack([pattern + one @ flux for one in responses])
+
+    def fit(*chosen):
+        at = list(chosen)
+        zero = np.zeros(means[at].shape)
+        law = SetLaw(
+            means[at],
+            zero.astype(np.int32),
+            GridNoise(means[at], zero + 9),
+            None,
+            zero[..., None][..., :0],
+            nothing,
+            ((),) * len(at),
+        )
+        data = means[at] + 7 * np.random.default_rng(0).normal(size=means.shape)[at]
+        given = dict(nodes_nm=nodes, windows_s=(0.0, 60.0), parents=("a", "b"))
+        images = [image_of(responses[i]) for i in at]
+        fitted = measure_spectrum(law, data, law.status, images, basis, **given)
+        if len(at) == 1:
+            for wrong in ([], images * 2, [replace(images[0], axes=("source",))]):
+                with pytest.raises(ValueError, match="one per exposure"):
+                    measure_spectrum(law, data, law.status, wrong, basis, **given)
+        return fitted.factor
+
+    both, sum_ = fit(0, 1).gaussian(), fit(0).add(fit(1)).gaussian()
+    np.testing.assert_allclose(both.mean, sum_.mean, rtol=1e-9)
+    covariances = [belief.root @ belief.root.T for belief in (both, sum_)]
+    np.testing.assert_allclose(*covariances, rtol=1e-7, atol=1e-9)
 
 
 def test_a_shared_unknown_stays_a_coordinate(bench):
-    """Fails if a kept background is integrated out, or counts twice.
+    """Fails if a kept background is integrated out, counts twice or counts from zero.
 
-    With its prior added it has to give what the law gives that integrates it out.
+    With its prior added it has to give what the law gives that integrates it out. The
+    law holds the pattern once and the frame 1.1 times.
     """
     _, response, _, flux, pattern = bench
     data = (1.1 * pattern + response @ flux)[None]
     whole = law_of(bench)
     known = replace(whole, belief=Gaussian(("background",), [0.0], [[0.0]]))
     inside = measure(bench, whole, data).factor
-    kept = measure(bench, known, data, shared={"dust": pattern[None]}).factor
+    spectrum = measure(bench, known, data, shared={"dust": pattern[None]})
+    kept = spectrum.factor
     assert kept.names[-1] == "dust" and inside.names == kept.names[:-1]
+    due = 0.1 + spectrum.responses[-1] @ flux
+    np.testing.assert_allclose(kept.gaussian().mean[-1], due, rtol=1e-9)
     prior = replace(
         kept,
         names=("dust",),
