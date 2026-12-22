@@ -69,8 +69,8 @@ coronachrome assembles $H$ once, offline, into the Spatial Channel IR and a spar
 The `rebinDetector` step is not separate in coronachrome; the detector-pixel weights
 are baked into the footprint of $H$. Extraction matches the same way: CRISPY's
 `lstsqExtract` is least squares against the PSFlet basis, which is the least-squares
-inverse of the same $H$ (`extract_spectra`), and `intOptimalExtract` is the matched filter
-(`matched_filter`).
+inverse of the same $H$ (`extract_spectra`). The matched filter of
+`intOptimalExtract` is not ported.
 
 | CRISPY | coronachrome | relation |
 |---|---|---|
@@ -80,7 +80,6 @@ inverse of the same $H$ (`extract_spectra`), and `intOptimalExtract` is the matc
 | `distort` / wavecal centroids | dispersion-polynomial centroids | same analytic law; explicit origins differ |
 | `rebinDetector` | folded into the $H$ footprint weights | absorbed |
 | `lstsqExtract` | `extract_spectra` | least squares on the same $H$ |
-| `intOptimalExtract` | `matched_filter` | matched filter on the same $H$ |
 
 ## Where the models differ
 

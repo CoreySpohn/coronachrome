@@ -107,13 +107,8 @@ itself, not only with respect to the spectra.
 Extraction recovers the spectra $z$ from a detector image $y$ by inverting the same
 operator $H$. It needs a noise model: a per-pixel inverse-variance weight $W = 1/N$,
 where $N$ is the expected variance at each detector pixel, supplied by the optixstuff
-detector. coronachrome provides three tiers, from fast and approximate to slower and
-statistically complete:
+detector. coronachrome provides an estimate and its uncertainty:
 
-- **Matched filter** ({func}`~coronachrome.matched_filter`). Correlates the detector
-  with each channel's PSFlet, $H^\top y$, normalized by the per-channel norm. It is
-  fast and differentiable but biased, because it ignores cross-talk: flux from a
-  neighbor's micro-spectrum leaks into the estimate.
 - **Least squares** ({func}`~coronachrome.extract_spectra`). Solves
   $\min_z \lVert \sqrt{W}\,(Hz - y) \rVert^2$, the noise-weighted best fit. Accounting
   for the overlap between channels removes the cross-talk bias. It is solved

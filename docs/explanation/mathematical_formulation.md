@@ -115,19 +115,6 @@ entries tell the estimator how much of each detector pixel belongs to which chan
 The price is that variance is inflated where channels overlap strongly, which is why
 the covariance, not just per-pixel photon counting, is needed for honest error bars.
 
-## The matched filter as the diagonal approximation
-
-If the channels did not overlap, $A$ would be diagonal and each channel would be
-recovered independently. The matched filter makes exactly that approximation: it
-keeps only the diagonal $D = \mathrm{diag}(A)$,
-
-$$ \hat z_\mathrm{MF} = D^{-1} H^\top W y. $$
-
-It equals the least-squares solution only when the micro-spectra do not overlap.
-Otherwise it is biased by the flux that leaks in from neighboring channels, but it
-costs a single adjoint $H^\top y$ rather than a linear solve, so it is useful as a
-fast, differentiable first estimate.
-
 ## How this maps to the code
 
 | Symbol | coronachrome |
@@ -136,7 +123,6 @@ fast, differentiable first estimate.
 | $y = Hz$ | {meth}`IFSRenderer.forward_spmv <coronachrome.IFSRenderer.forward_spmv>` |
 | $z = Sf$ (spatial sampling) | {func}`~coronachrome.spatial_sample` |
 | $\hat z = (H^\top W H)^{-1}H^\top W y$ | {func}`~coronachrome.extract_spectra` |
-| $D^{-1}H^\top W y$ | {func}`~coronachrome.matched_filter` |
 | $(H^\top W H)^{-1}$ block | {func}`~coronachrome.spectrum_covariance` |
 | $\sqrt{\mathrm{diag}}$ of the block | {func}`~coronachrome.spectrum_errorbars` |
 | $W = 1/N$ | `extraction_weights(renderer, detector, electron_rates, plan)` |

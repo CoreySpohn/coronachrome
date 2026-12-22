@@ -1,11 +1,9 @@
 """Spectral extraction from a dispersed IFS detector image.
 
 Inverts the dispersion operator (a matrix view of ir.det_vals; detector ->
-per-lenslet spectra z, shape (n_channels, n_bands)). Linear tier: a matched filter,
-a noise-weighted least-squares solve (a lineax conjugate-gradient solve on the normal
-equations, matrix-free, with stable gradients), and the
-GLS covariance of that solve for per-wavelength error bars. The regularized
-positivity + total-variation extractor is a possible extension.
+per-lenslet spectra z, shape (n_channels, n_bands)): a noise-weighted least-squares
+solve (a lineax conjugate-gradient solve on the normal equations, matrix-free, with
+stable gradients), and the GLS covariance of that solve for per-wavelength error bars.
 
 The module also carries the parametric face of the same operator: when the
 scene is described by a few basis functions (a planet template with one free
@@ -126,35 +124,6 @@ def extraction_weights(renderer, detector, electron_rates, plan):
 
 def _weight_data(renderer, weights):
     return renderer._detector_data(weights) if isinstance(weights, Image) else weights
-
-
-def matched_filter(renderer, detector):
-    """Matched-filter lenslet Image, shape (n_bands, y, x).
-
-    Returns ``(H^T y)`` normalized by the per-(channel, wavelength) column
-    sum of squares. Columns below the minimum normal float32 squared norm
-    have zero output in both lanes. Fast and differentiable, but biased by
-    cross-talk between overlapping traces.
-    """
-    values = renderer.ir.det_vals
-    scale = _column_scale(values)
-    scaled = values / scale[..., None]
-    power = (scaled**2).sum(axis=2)
-    supported = _supported(values)
-    y = renderer._detector_data(detector).ravel()
-    terms = scaled * y[renderer.ir.det_rows]
-    # Reserve room for every tap and one rounding bit in the sparse adjoint.
-    # Columns with faint signals retain the full exponent range.
-    headroom = jnp.finfo(terms.dtype).max / (2 * max(1, terms.shape[-1]))
-    peak = jnp.max(jnp.abs(terms), axis=2, initial=0)
-    divisor = jax.lax.stop_gradient(jnp.maximum(1.0, peak / headroom))
-    num = (terms / divisor[..., None]).sum(axis=2)
-    spectra = (
-        jnp.where(supported, num, 0.0)
-        / jnp.where(supported, power, 1.0)
-        / jnp.where(supported, scale, 1.0)
-    ) * divisor
-    return renderer.channel_cube(spectra, detector.quantity)
 
 
 def _column_scale(values):

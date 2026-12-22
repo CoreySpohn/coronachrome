@@ -20,9 +20,8 @@ so it is JIT-compilable, GPU-capable, and differentiable end to end.
   compiles this geometry into a single sparse operator and applies it as one
   matrix-vector product.
 - **Extraction.** Given a detector image and a per-pixel noise model, coronachrome
-  recovers the per-lenslet spectra by inverting the same operator: a matched
-  filter, a noise-weighted least-squares solve, and the least-squares covariance
-  for per-wavelength error bars.
+  recovers the per-lenslet spectra by inverting the same operator: a noise-weighted
+  least-squares solve, and its covariance for per-wavelength error bars.
 - **Differentiable.** The forward pass and the extraction both carry gradients, so
   coronachrome can sit inside a fitting or spectral-retrieval loop.
 - **Honest error bars.** The extraction covariance is conditional on a known
@@ -71,7 +70,7 @@ three axes:
 - **Geometries.** The lenslet array is the primary IFS geometry. An
   image-slicer builder is planned as a second builder on its own descriptor
   type, targeting ultraviolet channels where lenslets are not practical.
-- **Extraction.** The linear tier (matched filter, least squares, covariance)
+- **Extraction.** The linear tier (least squares, covariance)
   is complete. A regularized extractor with positivity and total-variation
   penalties is planned for crowded fields and low signal-to-noise regimes
   where the unconstrained least squares rings.

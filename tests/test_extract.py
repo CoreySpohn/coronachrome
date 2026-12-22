@@ -7,10 +7,10 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from conftest import bands_at, make_renderer, sky_grid
-from hwoutils.numerics import COARSEST, sum_roundoff
+from hwoutils.numerics import COARSEST
 from hwoutils.precision import PrecisionError
 from hwoutils.testbudget.compiles import compile_count, install
-from hwoutils.testing import precision_pair, ulps
+from hwoutils.testing import ulps
 from optixstuff.detector import Detector
 from optixstuff.disperser import LensletDisperser
 from optixstuff.exposure import FramePlan
@@ -24,7 +24,6 @@ from coronachrome.extract import (
     detector_statistics,
     extract_spectra,
     extraction_weights,
-    matched_filter,
     spectrum_covariance,
     spectrum_errorbars,
 )
@@ -36,22 +35,6 @@ def _dense_normal(r, weights):
     hd = np.asarray(r.dispersion_operator.todense())
     w = np.ones(hd.shape[0]) if weights is None else np.asarray(weights).reshape(-1)
     return hd.T @ (w[:, None] * hd)
-
-
-def test_matched_filter_correlates_with_truth():
-    """The matched filter is strongly correlated with the injected spectra."""
-    r, n_bands = make_renderer()
-    z_true = jax.random.uniform(jax.random.PRNGKey(1), (r.ir.n_channels, n_bands))
-    detector = (r.dispersion_operator @ z_true.reshape(-1)).reshape(r.ir.det_shape)
-    z_hat = r.channel_spectra(
-        matched_filter(
-            r,
-            r.detector_image(detector, "e"),
-        )
-    )
-    assert z_hat.shape == (r.ir.n_channels, n_bands)
-    c = jnp.corrcoef(z_true.reshape(-1), z_hat.reshape(-1))[0, 1]
-    assert float(c) > 0.9
 
 
 def test_lstsq_recovers_injected_spectra():
@@ -417,54 +400,10 @@ def _edgemake_renderer(xc, half, sigma=0.7):
     return IFSRenderer(ir)
 
 
-def test_matched_filter_recovers_flux_of_a_deeply_clipped_edge_column():
-    """Recover the input flux from a clipped tail.
-
-    The reference is 10 electrons. Allow two stamp reductions and six scalar
-    roundings for normalization, products and divisions.
-    """
-    r = _edgemake_renderer(-4.0, half=6)
-    column = float((r.ir.det_vals**2).sum())
-    assert 0 < column < 1e-12  # below the former absolute floor
-    detector = (r.dispersion_operator @ jnp.array([10.0])).reshape(r.ir.det_shape)
-    cube = matched_filter(r, r.detector_image(detector, "e"))
-    spectra = r.channel_spectra(cube)
-    expected = spectra.dtype.type(10)
-    tol = 2 * sum_roundoff(expected, r.ir.det_vals.shape[-1]) + ulps(6, expected)
-    np.testing.assert_allclose(spectra, 10.0, rtol=0, atol=float(tol))
-
-
 def _sparse_columnmake_renderer(renderer, weight, n_taps=1):
     vals = jnp.zeros_like(renderer.ir.det_vals, dtype=jnp.asarray(weight).dtype)
     vals = vals.at[0, 0, :n_taps].set(weight)
     return IFSRenderer(eqx.tree_at(lambda ir: ir.det_vals, renderer.ir, vals))
-
-
-@pytest.mark.parametrize("signal", [1e-10, 1e-30])
-def test_matched_filter_faint_column_derivative(signal):
-    """Fails if the faint-column quotient or its derivative underflows.
-
-    The float64 analytic y/a and -y/a**2 allow eight rounding operations:
-    two casts and six scalar operations for scaling and differentiating. The same
-    relative bound also checks the precision pair.
-    """
-    renderer, _ = make_renderer(n=1, n_bands=1)
-    weight = 1e-10
-
-    def estimate(a, y):
-        r = _sparse_columnmake_renderer(renderer, a)
-        detector = r.detector_image(jnp.broadcast_to(y, r.ir.det_shape), "e")
-        return matched_filter(r, detector).data[0, 0, 0]
-
-    evaluate = jax.jit(jax.value_and_grad(estimate))
-    inputs = (jnp.asarray(weight), jnp.asarray(signal))
-    actual = jnp.asarray(evaluate(*inputs))
-    expected = np.array([signal / weight, -signal / weight**2])
-    tol = ulps(8, jnp.asarray(expected, dtype=actual.dtype))
-    np.testing.assert_array_equal(
-        np.abs(np.asarray(actual) - expected) <= np.asarray(tol), True
-    )
-    precision_pair(evaluate, inputs, bound=float(ulps(8, np.float32(1))), scale=0)
 
 
 _FLOOR = float(np.sqrt(np.finfo(COARSEST).tiny))
@@ -483,8 +422,8 @@ _FLOOR = float(np.sqrt(np.finfo(COARSEST).tiny))
 def test_extraction_support_at_float32_floor(tap, n_taps, inv_variance, supported):
     """Support includes equality after float32 weighting.
 
-    Equal taps give 1/tap within one cast and one division for matched
-    filtering, or eight roundings for equilibration and the scalar solve.
+    Equal taps give 1/tap within eight roundings for equilibration and the scalar
+    solve.
     """
     renderer, _ = make_renderer(n=1, n_bands=1)
     renderer = _sparse_columnmake_renderer(renderer, tap, n_taps)
@@ -496,26 +435,6 @@ def test_extraction_support_at_float32_floor(tap, n_taps, inv_variance, supporte
     for solve in (extract_spectra, eqx.filter_jit(extract_spectra)):
         flux = solve(renderer, detector, weights).data.item()
         assert abs(flux - expected) <= ulps(8, detector.data.dtype.type(expected))
-    if weights is None:
-        for extract in (matched_filter, eqx.filter_jit(matched_filter)):
-            flux = extract(renderer, detector).data.item()
-            assert abs(flux - expected) <= ulps(2, detector.data.dtype.type(expected))
-
-
-@pytest.mark.parametrize("signal", [1e38, float(np.finfo(COARSEST).tiny)])
-def test_matched_filter_four_half_strength_taps(signal):
-    """Four half-strength taps recover twice the stored signal.
-
-    The tap normalization and final factor of two are exact. Allow three
-    additions, one division by the accumulation scale and one rescaling.
-    """
-    renderer, _ = make_renderer(n=1, n_bands=1)
-    renderer = _sparse_columnmake_renderer(renderer, 0.5, 4)
-    detector = renderer.detector_image(jnp.full(renderer.ir.det_shape, signal), "e")
-    expected = 2 * detector.data[0, 0]
-    for extract in (matched_filter, eqx.filter_jit(matched_filter)):
-        flux = extract(renderer, detector).data.item()
-        assert abs(flux - float(expected)) <= ulps(5, expected)
 
 
 def test_covariance_derivative_at_zero_pixel_weight():
@@ -555,7 +474,6 @@ def test_a_column_with_no_support_is_removed_not_nan():
     dead = jnp.zeros_like(r.ir.det_vals)
     r = IFSRenderer(eqx.tree_at(lambda ir: ir.det_vals, r.ir, dead))
     detector = r.detector_image(jnp.ones(r.ir.det_shape), "e")
-    assert float(matched_filter(r, detector).data.sum()) == 0.0
     assert float(extract_spectra(r, detector).data.sum()) == 0.0
 
 

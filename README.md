@@ -34,8 +34,8 @@ GPU-capable, and differentiable end to end.
   PSFlet templates (per field anchor and wavelength, with optional wavecal
   centroid corrections) from any generator, such as a wave-optics propagation
   of the lenslet train, into the forward model.
-- **Linear extraction with error bars**: a matched filter, a matrix-free
-  noise-weighted least-squares solve, and the per-spaxel Gauss-Markov
+- **Linear extraction with error bars**: a matrix-free noise-weighted
+  least-squares solve, and the per-spaxel Gauss-Markov
   covariance whose diagonal gives per-wavelength uncertainties.
 - **One operator everywhere**: the extraction exports the same `H` the
   simulation used, so simulation studies and data reduction share a single
