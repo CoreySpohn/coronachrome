@@ -310,6 +310,9 @@ def test_a_level_is_an_unknown_unless_it_is_held(bench):
     assert held.levels == () and only(held).factor.names == inside.names
     other = only(measure(bench, known, data, shared={"a.disk": pattern[None]})).factor
     np.testing.assert_array_equal(other.rows, kept.rows)
+    # A level that adds nothing has nothing to say and is no unknown.
+    dark = {**levels, "a.local_sky": 0 * pattern}
+    assert measure(bench, known, data, levels=dark).levels == ("a.disk",)
     with pytest.raises(ValueError, match="no level"):
         measure(bench, known, data, levels=levels, held=["disk"])
     due = 0.1 + only(spectrum)._responses[-1] @ flux

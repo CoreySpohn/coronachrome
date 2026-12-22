@@ -36,7 +36,9 @@ def measure_spectrum(
     **The levels of dust and sky are unknowns** that are measured with the channels,
     unless ``held`` names them. A level that is held wrong by a few percent changes the
     continuum and the depth of a line by much more, and the goodness of fit of the
-    frames does not show it. Freeing them costs a few percent in the errors.
+    frames does not show it. Freeing them costs a few percent in the errors. A level
+    that adds nothing to any pixel, such as the dust of a scene without dust, is left
+    out.
 
     **The channels are only coordinates**, and a channel is not the mean of the spectrum
     in it: next to a deep line the two differ by several percent, whatever the noise.
@@ -96,7 +98,11 @@ def measure_spectrum(
     levels = list(response[0].levels)
     if unknown := sorted(set(held) - set(levels)):
         raise ValueError(f"no level {unknown}, only {levels}")
-    free = [level for level in levels if level not in held]
+    free = [
+        level
+        for level in levels
+        if level not in held and any(jnp.any(one.levels[level]) for one in response)
+    ]
     if twice := sorted(set(free) & set(shared)):
         raise ValueError(f"{twice} is a level of the response already")
     if edges_nm is None:
