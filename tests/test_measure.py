@@ -10,25 +10,37 @@ import numpy as np
 import pytest
 from hwoutils.status import PIXEL_UNKNOWN, REJECTED
 from optixstuff.grids import PixelGrid
-from optixstuff.light import Image
+from optixstuff.light import BandRule, Image
 from optixstuff.spectral import Band
+from optixstuff.spectrum import SourceResponse, at_nodes
 from priorities import Gaussian, GridNoise, SetLaw
 
 from coronachrome.lenslets import LensletSpectrograph
-from coronachrome.measure import measure_spectrum
+from coronachrome.measure import _channels, measure_spectrum
 
 pytestmark = pytest.mark.float64_only(reason="sampled light is stored in 64 bits")
 BAND = Band(600.0, 720.0)
 SHAPE = (56, 70)
 
 
+def line(center, fwhm=2.0):
+    """A flux of 300 with a Gaussian line that takes 80 percent of it."""
+    sigma = fwhm / 2.355
+
+    def flux(nm):
+        return 300 * (1 - 0.8 * jnp.exp(-((nm - center) ** 2) / (2 * sigma**2)))
+
+    return flux
+
+
 @pytest.fixture(scope="module")
 def bench():
     """A source on a few lenslets in front of an uneven background.
 
-    Returns the nodes, the electrons per unit of flux in each pixel and node, a basis of
-    nine channels, a flux with a line of 2 nm, the mean without the source and a pattern
-    of the background that is known to 20 percent only.
+    Returns the rule, the electrons per unit of flux in each pixel and node, the node
+    values of nine channels, the edges of those, a flux with a line of 2 nm at the
+    nodes, a pattern of the background that is known to 20 percent only, and what draws
+    the electrons of another rule.
     """
     camera = LensletSpectrograph(
         BAND, 5, 0.01, 174.0, math.atan(0.5), [1300.0, 0.0], 660.0, 11.0, 13.0
@@ -44,20 +56,22 @@ def bench():
         pixels = image.reshape(SHAPE[0], 2, SHAPE[1], 2).sum((1, 3))
         return node[1] * pixels / 4e3
 
-    nodes = rule.nodes_nm
-    response = jax.lax.map(spots, (jnp.asarray(nodes), jnp.asarray(rule.weights_nm)))
+    def draw(rule):
+        nodes = (jnp.asarray(rule.nodes_nm), jnp.asarray(rule.weights_nm))
+        return np.moveaxis(np.asarray(jax.lax.map(spots, nodes)), 0, -1)
+
     edges = np.geomspace(600, 720, 10)
-    edges[-1] += 1
-    basis = (nodes[:, None] >= edges[:-1]) & (nodes[:, None] < edges[1:])
-    flux = 300 * (1 - 0.8 * np.exp(-((nodes - 671) ** 2) / (2 * 0.85**2)))
+    edges[[0, -1]] = 600, 720
+    basis = np.asarray(_channels(rule, edges))
+    flux = np.asarray(at_nodes(rule, line(671)))
     row, column = np.indices(SHAPE)
     pattern = 40 + 20 * np.sin(row / 5) * np.cos(column / 7)
-    return nodes, np.moveaxis(np.asarray(response), 0, -1), basis, flux, pattern
+    return rule, draw(rule), basis, edges, flux, pattern, draw
 
 
 def law_of(bench, held=0.0):
     """The law with the noise of all light, and the background as a shared unknown."""
-    _, response, _, flux, pattern = bench
+    _, response, _, _, flux, pattern, _ = bench
     noise = GridNoise((pattern + response @ flux)[None], np.full((1, *SHAPE), 9.0))
     return SetLaw(
         (pattern + held * response @ flux)[None],
@@ -76,14 +90,29 @@ def image_of(response, words=0):
     return Image(np.moveaxis(response, -1, 0), words, grid, ("node",), "total")
 
 
-def measure(bench, law, data, status=None, words=0, **changes):
+def source_of(bench, response, words=0, held=None, levels=None, parent="one"):
+    """The response of one exposure to the source."""
+    rule = bench[0]
+    zero = np.zeros(rule.nodes_nm.size)
+    held = zero if held is None else held
+    image = image_of(response, words)
+    return SourceResponse(
+        image, rule, (0.0, 60.0), parent, zero + 1, held, levels or {}
+    )
+
+
+def measure(bench, law, data, status=None, words=0, mean=None, levels=None, **given):
     """Measure the source of the bench in one frame."""
-    nodes, response, basis, *_ = bench
     status = np.zeros((1, *SHAPE), np.int32) if status is None else status
-    given = dict(nodes_nm=nodes, windows_s=(0.0, 60.0), parents=("one",)) | changes
-    basis = given.pop("basis", basis)
-    images = [image_of(response, words)]
-    return measure_spectrum(law, data, status, images, basis, **given)
+    source = source_of(bench, bench[1], words, mean, levels)
+    given = dict(name="a", edges_nm=bench[3]) | given
+    return measure_spectrum(law, data, status, [source], **given)
+
+
+def only(spectrum):
+    """The one measurement of a spectrum."""
+    (one,) = spectrum.measurements
+    return one
 
 
 @vv.case("spectrum-likelihood", "code-verification")
@@ -93,7 +122,7 @@ def test_the_factor_is_the_likelihood_of_the_frame(bench):
     Fails if the constant, the weights or the prior of the background is lost, or if the
     point does not follow a source that the mean already holds.
     """
-    _, response, basis, flux, pattern = bench
+    _, response, basis, _, flux, pattern, _ = bench
     rng = np.random.default_rng(0)
     data = pattern + response @ flux + 7 * rng.normal(size=SHAPE)
     # A frame of a few rows, or the dense matrix is large.
@@ -109,35 +138,61 @@ def test_the_factor_is_the_likelihood_of_the_frame(bench):
     due = -0.5 * miss @ np.linalg.solve(covariance, miss)
     due -= 0.5 * np.linalg.slogdet(2 * np.pi * covariance)[1]
     for held, model in ((0.0, None), (1.0, flux)):
-        spectrum = measure(
-            bench, law_of(bench, held), data[None], status, model_flux=model
-        )
-        factor = spectrum.factor
+        spectrum = measure(bench, law_of(bench, held), data[None], status, mean=model)
+        factor = only(spectrum).factor
         misfit = factor.rows @ (other - factor.point) - factor.rhs
         found = factor.constant - misfit @ misfit / 2
         np.testing.assert_allclose(found, due, rtol=1e-10)
     design = (response @ basis)[keep]
     weights = np.linalg.solve(covariance, design)
     due = np.linalg.solve(weights.T @ design, weights.T @ response[keep])
-    np.testing.assert_allclose(spectrum.responses, due, atol=1e-9 * abs(due).max())
-    np.testing.assert_allclose(spectrum.responses @ basis, np.eye(9), atol=1e-9)
+    responses = only(spectrum)._responses
+    np.testing.assert_allclose(responses, due, atol=1e-9 * abs(due).max())
+    np.testing.assert_allclose(responses @ basis, np.eye(9), atol=1e-9)
 
 
 @vv.case("spectrum-bias", "code-verification")
 def test_a_line_that_no_channel_holds(bench):
-    """The responses predict the channels of any spectrum, and its band means do not.
+    """The record predicts the channels of any spectrum, and its band means do not.
 
-    Fails if a line that is narrower than a channel biases a fit that follows the
-    description of ``Spectrum``. The second half states what they are for.
+    Fails if a line that is narrower than a channel biases a fit that asks the record
+    what it expects. The second half states what it is for.
     """
-    _, response, basis, flux, pattern = bench
+    _, response, basis, _, flux, pattern, _ = bench
     spectrum = measure(bench, law_of(bench), (pattern + response @ flux)[None])
-    belief = spectrum.factor.gaussian()
-    np.testing.assert_allclose(belief.mean, spectrum.responses @ flux, rtol=1e-9)
+    belief = only(spectrum).factor.gaussian()
+    np.testing.assert_allclose(belief.mean, spectrum.expected(line(671)), rtol=1e-9)
     weights = basis * np.asarray(response.sum((0, 1)))[:, None]
     means = weights.T @ flux / weights.sum(0)
     errors = np.sqrt(np.sum(np.asarray(belief.root) ** 2, axis=1))
     assert np.max(np.abs(belief.mean - means) / errors) > 0.3
+
+
+@vv.case("spectrum-bias", "code-verification")
+def test_narrow_lines_come_back_in_full(bench):
+    """Fifteen lines of 1 nm, far narrower than the nodes are apart, to 1 percent.
+
+    The frames are drawn on a rule with a piece every 2 nm, and the record has four
+    nodes in 17 nm and more. Read at its nodes, a line would be seen at between a
+    tenth and twice its strength. Fails if the record forms what it expects from
+    values instead of moments.
+    """
+    _, _, _, _, _, pattern, draw = bench
+    fine = BandRule.from_band(BAND, order=4, breaks_nm=np.arange(602.0, 720.0, 2.0))
+    response = draw(fine)
+    for i in range(15):
+        model = line(660 + 0.1 * i, 1.0)
+        data = pattern + response @ np.asarray(at_nodes(fine, model))
+        spectrum = measure(bench, law_of(bench), data[None])
+
+        # The misfit is linear in the strength of the line.
+        def scaled(s, line=model):
+            return lambda nm: 300 - s * (300 - line(nm))
+
+        misfit = [np.asarray(spectrum.likelihood(scaled(s)).rhs) for s in (0.0, 1.0)]
+        slope = misfit[0] - misfit[1]
+        strength = slope @ misfit[0] / (slope @ slope)
+        np.testing.assert_allclose(strength, 1.0, atol=0.01)
 
 
 @vv.case("spectrum-scatter", "code-verification")
@@ -148,15 +203,17 @@ def test_the_errors_are_the_scatter(bench):
     that of independent unit normals. Fails if the errors are off by 12 percent in any
     direction, or if neighboring channels come out independent.
     """
-    _, response, _, flux, pattern = bench
+    _, response, _, _, flux, pattern, _ = bench
     count, rng, law = 1000, np.random.default_rng(0), law_of(bench)
     gain = 1 + 0.2 * rng.normal(size=(count, 1, 1))
     frames = rng.poisson(np.maximum(gain * pattern + response @ flux, 0)).astype(float)
     frames += 3 * rng.normal(size=frames.shape)
     spectra = jax.lax.map(
-        lambda frame: measure(bench, law, frame[None]).factor, jnp.asarray(frames)
+        lambda frame: only(measure(bench, law, frame[None])).factor,
+        jnp.asarray(frames),
     )
-    rows, truth = spectra.rows[0], measure(bench, law, law.mean).responses @ flux
+    rows = spectra.rows[0]
+    truth = only(measure(bench, law, law.mean))._responses @ flux
     score = np.asarray(spectra.rhs - (truth - spectra.point) @ rows.T)
     np.testing.assert_allclose(score.mean(0), 0, atol=5 / math.sqrt(count))
     found = score.T @ score / count
@@ -169,27 +226,29 @@ def test_the_errors_are_the_scatter(bench):
 
 def test_what_the_data_do_not_hold(bench):
     """Fails if equal or dark channels get finite errors, or if unknown pixels count."""
-    nodes, response, basis, flux, pattern = bench
+    rule, response, basis, _, flux, pattern, _ = bench
     data = (pattern + response @ flux)[None]
-    twice = np.concatenate([basis, basis[:, :1]], axis=1)
-    factor = measure(bench, law_of(bench), data, basis=twice).factor
+    # A level that adds what the first channel adds cannot be told from it.
+    levels = {"a.disk": response @ basis[:, 0]}
+    factor = only(measure(bench, law_of(bench), data, levels=levels)).factor
     np.testing.assert_array_equal(factor.flat(), [True, *[False] * 8, True])
-    dark = np.where(basis[:, 0], 0.0, response)
-    factor = measure((nodes, dark, basis, flux, pattern), law_of(bench), data).factor
+    dark = np.where(np.abs(basis[:, 0]) > 1e-12, 0.0, response)
+    other = (rule, dark, *bench[2:])
+    factor = only(measure(other, law_of(bench), data)).factor
     np.testing.assert_array_equal(factor.flat(), [True, *[False] * 8])
     assert np.all(np.isfinite(factor.rows))
     law = law_of(bench)
     law = replace(law, status=law.status.at[0, 28, 35].set(PIXEL_UNKNOWN))
-    refused = measure(bench, law, data).factor
+    refused = only(measure(bench, law, data)).factor
     assert refused.constant == -np.inf and np.all(np.isfinite(refused.rows))
     # A pixel that one node of the response does not know is no pixel at all.
-    words = np.zeros((nodes.size, *SHAPE), np.int32)
+    words = np.zeros((rule.nodes_nm.size, *SHAPE), np.int32)
     words[3, 28, 35] = PIXEL_UNKNOWN
     kept = np.array(data)
     kept[0, 28, 35] += 1e3
-    marked = measure(bench, law_of(bench), kept, words=words).factor
+    marked = only(measure(bench, law_of(bench), kept, words=words)).factor
     status = np.any(words, axis=0)[None] * np.int32(REJECTED)
-    left_out = measure(bench, law_of(bench), data, status).factor
+    left_out = only(measure(bench, law_of(bench), data, status)).factor
     np.testing.assert_allclose(marked.rhs, left_out.rhs, atol=1e-9)
     np.testing.assert_allclose(marked.constant, left_out.constant, rtol=1e-12)
 
@@ -199,7 +258,7 @@ def test_each_exposure_has_its_own_response(bench):
 
     Fails if the images of the exposures are swapped, or if one serves for both.
     """
-    nodes, response, basis, flux, pattern = bench
+    _, response, _, edges, flux, pattern, _ = bench
     nothing = Gaussian((), jnp.zeros(0), jnp.zeros((0, 0)))
     responses = [response, np.roll(response, (9, -4), (0, 1))]
     means = np.stack([pattern + one @ flux for one in responses])
@@ -217,14 +276,14 @@ def test_each_exposure_has_its_own_response(bench):
             ((),) * len(at),
         )
         data = means[at] + 7 * np.random.default_rng(0).normal(size=means.shape)[at]
-        given = dict(nodes_nm=nodes, windows_s=(0.0, 60.0), parents=("a", "b"))
-        images = [image_of(responses[i]) for i in at]
-        fitted = measure_spectrum(law, data, law.status, images, basis, **given)
+        sources = [source_of(bench, responses[i], parent=str(i)) for i in at]
+        given = dict(name="a", edges_nm=edges)
+        fitted = measure_spectrum(law, data, law.status, sources, **given)
         if len(at) == 1:
-            for wrong in ([], images * 2, [replace(images[0], axes=("source",))]):
+            for wrong in ([], sources * 2):
                 with pytest.raises(ValueError, match="one per exposure"):
-                    measure_spectrum(law, data, law.status, wrong, basis, **given)
-        return fitted.factor
+                    measure_spectrum(law, data, law.status, wrong, **given)
+        return only(fitted).factor
 
     both, sum_ = fit(0, 1).gaussian(), fit(0).add(fit(1)).gaussian()
     np.testing.assert_allclose(both.mean, sum_.mean, rtol=1e-9)
@@ -232,25 +291,35 @@ def test_each_exposure_has_its_own_response(bench):
     np.testing.assert_allclose(*covariances, rtol=1e-7, atol=1e-9)
 
 
-def test_a_shared_unknown_stays_a_coordinate(bench):
-    """Fails if a kept background is integrated out, counts twice or counts from zero.
+def test_a_level_is_an_unknown_unless_it_is_held(bench):
+    """Fails if a level is held without a word, counts twice or counts from zero.
 
     With its prior added it has to give what the law gives that integrates it out. The
     law holds the pattern once and the frame 1.1 times.
     """
-    _, response, _, flux, pattern = bench
+    _, response, _, _, flux, pattern, _ = bench
     data = (1.1 * pattern + response @ flux)[None]
     whole = law_of(bench)
     known = replace(whole, belief=Gaussian(("background",), [0.0], [[0.0]]))
-    inside = measure(bench, whole, data).factor
-    spectrum = measure(bench, known, data, shared={"dust": pattern[None]})
-    kept = spectrum.factor
-    assert kept.names[-1] == "dust" and inside.names == kept.names[:-1]
-    due = 0.1 + spectrum.responses[-1] @ flux
+    inside = only(measure(bench, whole, data)).factor
+    levels = {"a.disk": pattern}
+    spectrum = measure(bench, known, data, levels=levels)
+    kept = only(spectrum).factor
+    assert spectrum.levels == ("a.disk",) and inside.names == kept.names[:-1]
+    held = measure(bench, known, data, levels=levels, held=["a.disk"])
+    assert held.levels == () and only(held).factor.names == inside.names
+    other = only(measure(bench, known, data, shared={"a.disk": pattern[None]})).factor
+    np.testing.assert_array_equal(other.rows, kept.rows)
+    # A level that adds nothing has nothing to say and is no unknown.
+    dark = {**levels, "a.local_sky": 0 * pattern}
+    assert measure(bench, known, data, levels=dark).levels == ("a.disk",)
+    with pytest.raises(ValueError, match="no level"):
+        measure(bench, known, data, levels=levels, held=["disk"])
+    due = 0.1 + only(spectrum)._responses[-1] @ flux
     np.testing.assert_allclose(kept.gaussian().mean[-1], due, rtol=1e-9)
     prior = replace(
         kept,
-        names=("dust",),
+        names=("a.disk",),
         point=jnp.zeros(1),
         rows=jnp.array([[5.0]]),
         rhs=jnp.zeros(1),
