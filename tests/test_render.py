@@ -94,21 +94,6 @@ def test_dispersion_operator_matches_spmv():
     assert jnp.allclose(direct, r.forward_spmv(focal_image(cube, r.ir.fp_grid)).data)
 
 
-def test_adjoint_dot_product_identity():
-    """The adjoint satisfies the inner-product identity <H z, y> == <z, H^T y>."""
-    r, ir, _fp, _n_bands = _renderer()
-    k1, k2 = jax.random.split(jax.random.PRNGKey(0))
-    z = jax.random.normal(k1, (ir.n_channels, ir.n_bands))
-    y = jax.random.normal(k2, ir.det_shape)
-    hz = r.dispersion_operator @ z.reshape(-1)
-    hty = r.channel_spectra(r.adjoint(r.detector_image(y, "e/s")))
-    assert jnp.allclose(
-        jnp.dot(hz, y.reshape(-1)),
-        jnp.dot(z.reshape(-1), hty.reshape(-1)),
-        atol=1e-8,
-    )
-
-
 def test_forward_is_differentiable():
     """forward_spmv has a finite, nonzero gradient w.r.t. the input cube."""
     r, ir, fp, n_bands = _renderer()
@@ -391,7 +376,7 @@ def test_band_limited_cell_integral_error():
 
 
 def test_band_cube_round_trip():
-    """A band axis survives focal integration, dispersion and adjoint extraction."""
+    """A band axis survives focal integration and packing."""
     renderer, ir, fp, count = _renderer(n=1, n_bands=2, fp=(4, 4))
     cube = focal_image(jnp.ones((count, *fp)), ir.fp_grid)
     assert cube.leading_axes == ("band",)
@@ -399,8 +384,6 @@ def test_band_cube_round_trip():
     packed = renderer.channel_cube(spectra, cube.quantity)
     assert packed.leading_axes == ("band",)
     np.testing.assert_array_equal(renderer.channel_spectra(packed), spectra)
-    extracted = renderer.adjoint(renderer.forward_spmv(cube))
-    assert extracted.leading_axes == ("band",)
 
 
 @pytest.mark.parametrize("lenslet_grid", [False, True])

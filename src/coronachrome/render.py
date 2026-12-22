@@ -140,14 +140,6 @@ class IFSRenderer(eqx.Module):
         return detector.data
 
     @eqx.filter_jit
-    def adjoint(self, detector: Image):
-        """Return dispersion_operator^T y as a lenslet-grid Image (band,y,x)."""
-        z = self.dispersion_operator.T @ self._detector_data(detector).ravel()
-        return self.channel_cube(
-            z.reshape(self.ir.n_channels, self.ir.n_bands), detector.quantity
-        )
-
-    @eqx.filter_jit
     def forward_spmv(self, cube: Image):
         """Integrate cells and disperse their flux onto the detector."""
         z = spatial_sample(cube, self.ir)
