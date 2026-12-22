@@ -5,17 +5,24 @@ lenslet collects the light of a turned square of the focal plane and sends every
 wavelength to a spot on the detector, so its light becomes a short spectrum. The design
 is that of CRISPY and CHARIS (Rizzo et al. 2017, Brandt et al. 2017).
 
-What it leaves out:
+This is an ideal spectrograph. A real one differs from it in these ways, the largest
+first:
 
-- **The shape of a spot does not depend on the light in the lenslet.** In truth it is an
-  image of the pupil, blurred by the lenslet. For a point source the shape changes by 2
-  to 7 percent of the light between bright lenslets, and by half where a lenslet lies on
-  a dark ring.
-- **The spot is a round Gaussian.** Of a square lenslet with a pinhole behind it, 0.03
-  to 0.2 percent of the light falls on the neighboring spectrum, 6 pixels away, and 0.02
-  percent of this one. Without a pinhole it is 3 percent.
-- Spots of one wavelength add as intensities. They lie a pitch apart, where they do not
-  touch.
+- **Lenslets pass different shares of the light.** In CHARIS they vary by about 20
+  percent across the array (Brandt et al. 2017). Here each one passes all of it.
+- **The shape of a spot depends on the light in the lenslet**, because the spot is an
+  image of the pupil. For a point source it changes by 2 to 7 percent of the light
+  between bright lenslets, and by half where a lenslet lies on a dark ring (wave optics
+  of a square lenslet). Here all spots have one shape.
+- **Spots have spikes, and their focus changes across the field.** Here they are round
+  Gaussians as wide as the wavelength is long. Shapes measured for 25 parts of the
+  detector still leave 5 percent of the light in the residuals of CHARIS.
+- **The array is distorted, and spectra are tilted and curved.** CHARIS fits x and y
+  with cubic polynomials in the place of the lenslet and in log(wavelength). Here the
+  array is a turned square and every spectrum lies along x.
+- **Light falls between the spectra.** With a pinhole behind each lenslet 0.03 to 0.2
+  percent of a spectrum reaches the next one, 6 pixels away, without one 3 percent (wave
+  optics), and here 0.02 percent. Ghosts and light that is not dispersed come on top.
 """
 
 import math
@@ -23,10 +30,11 @@ import math
 import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
-from hwoutils.leaves import as_float_leaf, require_range
+from hwoutils.leaves import as_float_leaf, is_concrete, require_range
+from hwoutils.numerics import same
 from hwoutils.precision import require_float64
 from jaxtyping import Array, ArrayLike
-from optixstuff.camera import AbstractCamera, mark_spots
+from optixstuff.camera import AbstractCamera, mark_spots, require_on_detector
 from optixstuff.grids import PixelGrid
 from optixstuff.light import Image
 from optixstuff.spectral import Band
@@ -36,10 +44,11 @@ from coronachrome.grids import rotate, square_grid
 __all__ = ["LensletSpectrograph"]
 
 _TAPS = 8
-"""Samples on each axis that a point between them is read from. The light of a lenslet
-is then right to 1e-4 of the brightest one."""
+"""Samples on each axis that a point between them is read from."""
 _CYCLES = 0.25
-"""Highest frequency in the light, in cycles per sample, for which that holds."""
+"""Highest frequency in the light, in cycles per sample. The light of a lenslet is then
+right to 2e-4 of the brightest one for a point behind a round pupil or a ring, and to
+5e-4 of the mean for a fringe at this frequency."""
 _REACH = 5.0
 """Half the width of the window of a spot, in standard deviations."""
 _GAP = 1.2
@@ -71,10 +80,10 @@ class LensletSpectrograph(AbstractCamera):
     grows with the wavelength.
 
     **Scale of the detector.** Lengths there count in arcsec by the rule that a pitch of
-    the spots is a pitch on the sky. So a pixel of 13 um is
-    ``13 * spectrograph.arcsec_per_um`` arcsec wide::
+    the spots is a pitch on the sky. So the detector gets its pixels from here, and
+    :meth:`check_detector` refuses others::
 
-        Hardware(pixel_scale_arcsec=13 * spectrograph.arcsec_per_um, ...)
+        Hardware(pixel_scale_arcsec=spectrograph.pixel_arcsec, ...)
 
     A spot with a width of two pixels at half its height needs ``oversample=2`` in the
     detector, and then a pixel is right to 1e-8 of the peak.
@@ -89,12 +98,15 @@ class LensletSpectrograph(AbstractCamera):
         angle_rad: Angle by which the array is turned. ``arctan(1 / 2)`` puts
             ``sqrt(5)`` pitches between two spectra on one row.
         dispersion_um: Way of a spot along x as a polynomial in
-            ``log(nm / reference_nm)``, the highest power first.
+            ``log(nm / reference_nm)``, the highest power first. It must not stop or
+            turn back within the band.
         reference_nm: Wavelength at which ``spot_um`` holds.
         spot_um: Standard deviation of a spot.
+        pixel_um: Side of a pixel of the detector.
         shift_um: Where the center of the array lands on the detector, (x, y).
-        samples: Samples of the focal plane along the side of a lenslet. Two are enough
-            for lenslets of half a lambda/D.
+        samples: Samples of the focal plane along the side of a lenslet, at least four
+            per lambda/D at the shortest wavelength. Two allow lenslets of up to half a
+            lambda/D there.
     """
 
     band: Band = eqx.field(static=True)
@@ -105,26 +117,64 @@ class LensletSpectrograph(AbstractCamera):
     dispersion_um: Array = eqx.field(converter=as_float_leaf)
     reference_nm: float = eqx.field(static=True)
     spot_um: float = eqx.field(static=True)
+    pixel_um: float = eqx.field(static=True)
     shift_um: Array = eqx.field(default=(0.0, 0.0), converter=as_float_leaf)
     samples: int = eqx.field(static=True, default=2)
 
     def __check_init__(self):
-        """Refuse sizes that are not positive and arrays of another shape."""
+        """Refuse sizes and shapes without sense, and spectra that overlap.
+
+        They do when a spot of one comes closer to the other than its width at half its
+        height.
+        """
         require_float64("a lenslet spectrograph")
         for name in ("n_lenslets", "samples"):
             if type(getattr(self, name)) is not int or getattr(self, name) < 1:
                 raise ValueError(f"{name} must be a positive integer")
-        for name in ("pitch_arcsec", "pitch_um", "reference_nm", "spot_um"):
+        sizes = "pitch_arcsec", "pitch_um", "reference_nm", "spot_um", "pixel_um"
+        for name in sizes:
             require_range(name, getattr(self, name), 0.0, open_low=True)
         if self.angle_rad.shape != () or self.shift_um.shape != (2,):
             raise ValueError("angle_rad is one number and shift_um is (x, y)")
         if self.dispersion_um.ndim != 1 or self.dispersion_um.size < 2:
             raise ValueError("dispersion_um needs a slope and a constant at least")
+        if not is_concrete(self):
+            return
+        way, n = np.asarray(self.dispersion_um), self.n_lenslets
+        ends = np.log(
+            np.array([self.band.low_nm, self.band.high_nm]) / self.reference_nm
+        )
+        slope = np.polyval(np.polyder(way), np.linspace(*ends, 1001))
+        if not (np.all(slope > 0) or np.all(slope < 0)):
+            raise ValueError(
+                "dispersion_um must be finite and must not stop or turn back within "
+                "the band, where a spectrum would fold onto itself"
+            )
+        steps = np.meshgrid(np.arange(1 - n, n), np.arange(1 - n, n))
+        x, y = rotate(*steps, float(self.angle_rad))
+        length = abs(np.diff(np.polyval(way, ends)))
+        apart = np.hypot(
+            np.maximum(self.pitch_um * abs(x) - length, 0), self.pitch_um * y
+        )
+        apart[n - 1, n - 1] = np.inf
+        width = math.sqrt(8 * math.log(2)) * self.spot_um * self.band.high_nm
+        width /= self.reference_nm
+        if apart.min() < width:
+            raise ValueError(
+                f"two spectra come within {apart.min():.1f} um of each other, and a "
+                f"spot is {width:.1f} um wide: take a larger pitch_um, a shorter band "
+                "or dispersion_um, or another angle_rad"
+            )
 
     @property
     def arcsec_per_um(self) -> float:
         """Length in arcsec of a micrometer on the detector."""
         return self.pitch_arcsec / self.pitch_um
+
+    @property
+    def pixel_arcsec(self) -> float:
+        """Side of a pixel in arcsec on the detector, for its hardware."""
+        return self.pixel_um * self.arcsec_per_um
 
     def _spread_arcsec(self, nm):
         """Return the standard deviation of a spot on the detector."""
@@ -147,8 +197,9 @@ class LensletSpectrograph(AbstractCamera):
         """
         x, y = self._lenslets()
         along = jnp.polyval(self.dispersion_um, jnp.log(nm / self.reference_nm))
-        move = self.arcsec_per_um * (self.shift_um + jnp.stack([along, 0.0 * along]))
-        return self.pitch_arcsec * x + move[0], self.pitch_arcsec * y + move[1]
+        shift_x, shift_y = self.shift_um
+        x = self.pitch_arcsec * x + self.arcsec_per_um * (shift_x + along)
+        return x, self.pitch_arcsec * y + self.arcsec_per_um * shift_y
 
     def cells(self) -> PixelGrid:
         """Return upright samples that hold the array at any angle, and a margin."""
@@ -163,16 +214,29 @@ class LensletSpectrograph(AbstractCamera):
         slope = jnp.polyval(
             jnp.polyder(self.dispersion_um), jnp.log(nm / self.reference_nm)
         )
-        return _GAP * self._spread_arcsec(nm) * nm / self.arcsec_per_um / abs(slope)
+        return _GAP * self.spot_um * nm**2 / self.reference_nm / abs(slope)
+
+    def check_detector(self, grid) -> None:
+        """Refuse pixels of another size than ``pixel_um``, and spectra beyond them."""
+        if not same(grid.step, self.pixel_arcsec):
+            raise ValueError(
+                f"the detector has pixels of {grid.step:.6g} arcsec, and this "
+                f"spectrograph has {self.pixel_arcsec:.6g}: build the detector with "
+                "pixel_scale_arcsec=spectrograph.pixel_arcsec"
+            )
+        ends = [self.spot_centers(nm) for nm in (self.band.low_nm, self.band.high_nm)]
+        x, y = map(jnp.stack, zip(*ends, strict=True))
+        reach_arcsec = _REACH * self._spread_arcsec(self.band.high_nm)
+        require_on_detector(x, y, reach_arcsec, grid)
 
     def _collect(self, data, status) -> tuple[Array, Array]:
         """Return the light in every lenslet, and the marks of all samples it reads.
 
-        The density between the samples is a windowed sinc series, and three by three
-        points integrate it over a lenslet to 2e-6 of the brightest one.
+        The density between the samples is a windowed sinc series. Four by four points
+        integrate it over a lenslet, to 5e-6 of the mean for a fringe at ``_CYCLES``.
         """
         cells = self.cells()
-        points, shares = np.polynomial.legendre.leggauss(3)
+        points, shares = np.polynomial.legendre.leggauss(4)
         shares = np.outer(shares, shares).ravel()
         u, v = (axis.ravel() / 2 for axis in np.meshgrid(points, points))
         inner = rotate(u, v, self.angle_rad)
@@ -207,17 +271,17 @@ class LensletSpectrograph(AbstractCamera):
         fluxes, words = self._collect(data, light.status)
         spread, step = self._spread_arcsec(nm), grid.step
         reach_arcsec = _REACH * self._spread_arcsec(self.band.high_nm)
-        wide = jnp.arange(2 * math.ceil(reach_arcsec / step) + 1, dtype=jnp.int32)
+        half = math.ceil(reach_arcsec / step)
+        wide = jnp.arange(-half, half + 1, dtype=jnp.int32)
 
         def spots(center):
             """Return which samples along one axis, and the density there."""
-            at = jnp.round(center).astype(jnp.int32)[:, None] + wide - len(wide) // 2
+            at = jnp.round(center).astype(jnp.int32)[:, None] + wide
             away = (at - center[:, None]) * step / spread
             return at, jnp.exp(-(away**2) / 2) / (math.sqrt(2 * math.pi) * spread)
 
         x, y = self.spot_centers(nm)
-        columns, along = spots(grid.center_x + x / step)
-        rows, across = spots(grid.center_y + y / step)
+        (columns, along), (rows, across) = map(spots, grid.unit_to_pixel(x, y))
         patches = jnp.einsum("...l,lj,li->...lji", fluxes, across, along)
         empty = jnp.zeros((*fluxes.shape[:-1], *grid.shape))
         spread_out = empty.at[..., rows[:, :, None], columns[:, None, :]].add(

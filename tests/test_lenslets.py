@@ -29,9 +29,10 @@ LENSLETS = LensletSpectrograph(
     dispersion_um=[150.0, 1300.0, 10.0],
     reference_nm=660.0,
     spot_um=SPOT_UM,
+    pixel_um=13.0,
     shift_um=[30.0, -20.0],
 )
-PIXEL = 13 * LENSLETS.arcsec_per_um
+PIXEL = LENSLETS.pixel_arcsec
 
 
 @pytest.mark.medium(reason="the shared test compiles the camera 40 times, 9 s")
@@ -50,6 +51,7 @@ def test_the_spectrograph_keeps_the_contract():
         LENSLETS,
         PixelGrid.regular((400, 460), PIXEL / 2, "arcsec"),
         BAND,
+        detector=PixelGrid.regular((290, 310), PIXEL, "arcsec"),
         source_arcsec=source,
         width_arcsec=0.0145,
         trace=trace,
@@ -62,34 +64,38 @@ def test_the_spectrograph_keeps_the_contract():
 
 @vv.case("lenslet-collection", "code-verification")
 def test_the_light_of_each_lenslet():
-    """A round Gaussian over turned squares, against an integral with 20 by 20 points.
+    """A spot and a fringe over turned squares, against integrals with 20 by 20 points.
 
     Fails if a lenslet reads the wrong square, or if the reading between the samples is
-    worse than 2e-4 of the brightest lenslet.
+    worse than 2e-4 of the brightest lenslet. The fringe has the highest frequency that
+    two samples allow, and lies along the lenslets, where three points per side are off
+    by 6e-4 of the mean and four by 1.3e-4.
     """
     cells = LENSLETS.cells()
     width, at = 0.014, (0.006, 0.011)
-    x, y = cells.coordinates()
+    c, s = math.cos(math.atan(0.5)), math.sin(math.atan(0.5))
 
-    def density(x, y):
+    def spot(x, y):
         away = ((x - at[0]) ** 2 + (y - at[1]) ** 2) / width**2
         return np.exp(-away / 2) / (2 * np.pi * width**2)
 
-    fluxes, words = LENSLETS._collect(
-        jnp.asarray(density(np.asarray(x), np.asarray(y))),
-        jnp.zeros(cells.shape, jnp.int32),
-    )
+    def fringe(x, y):
+        return 1 - np.sin(2 * np.pi * (c * x + s * y) / 0.02)
+
     points, shares = np.polynomial.legendre.leggauss(20)
-    c, s = math.cos(math.atan(0.5)), math.sin(math.atan(0.5))
-    due = []
-    for i in range(16):
-        for j in range(16):
-            u = i - 7.5 + points[:, None] / 2
-            v = j - 7.5 + points[None, :] / 2
-            here = density(0.01 * (c * u - s * v), 0.01 * (s * u + c * v))
-            due.append(0.01**2 / 4 * shares @ here @ shares)
-    np.testing.assert_allclose(fluxes, due, atol=2e-4 * max(due))
-    assert not np.any(words)
+    for density in (spot, fringe):
+        x, y = map(np.asarray, cells.coordinates())
+        words = jnp.zeros(cells.shape, jnp.int32)
+        fluxes, words = LENSLETS._collect(jnp.asarray(density(x, y)), words)
+        due = []
+        for i in range(16):
+            for j in range(16):
+                u = i - 7.5 + points[:, None] / 2
+                v = j - 7.5 + points[None, :] / 2
+                here = density(0.01 * (c * u - s * v), 0.01 * (s * u + c * v))
+                due.append(0.01**2 / 4 * shares @ here @ shares)
+        np.testing.assert_allclose(fluxes, due, atol=2e-4 * max(due))
+        assert not np.any(words)
 
 
 @vv.case("lenslet-spots", "code-verification")
@@ -121,16 +127,38 @@ def test_the_frame_is_the_sum_of_its_spots():
     np.testing.assert_allclose(pixels * fine.pixel_area, due, atol=2e-3 * due.max())
 
 
-def test_a_design_without_sense_is_refused():
-    """Fails if a size of zero or a dispersion without a slope makes a spectrograph."""
-    for wrong in (
-        dict(pitch_um=0.0),
-        dict(n_lenslets=0),
-        dict(dispersion_um=[3.0]),
-        dict(shift_um=[1.0]),
-    ):
-        with pytest.raises(ValueError, match=next(iter(wrong))):
-            replace(LENSLETS, **wrong)
+@pytest.mark.parametrize(
+    ("wrong", "words"),
+    [
+        (dict(pitch_um=0.0), "pitch_um"),
+        (dict(pixel_um=0.0), "pixel_um"),
+        (dict(n_lenslets=0), "n_lenslets"),
+        (dict(dispersion_um=[3.0]), "a slope and a constant"),
+        (dict(shift_um=[1.0]), "shift_um"),
+        # Without a way, with an end that turns back at 660 nm, and without a number.
+        (dict(dispersion_um=[0.0, 0.0]), "stop or turn back"),
+        (dict(dispersion_um=[500.0, 0.0, 0.0]), "stop or turn back"),
+        (dict(dispersion_um=[math.nan, 0.0]), "stop or turn back"),
+        # On one row the next spectrum starts 389.1 um away. This one is 364.6 um long,
+        # and its last spot 28.4 um wide. An array that is not turned has it at 174 um.
+        (dict(dispersion_um=[2000.0, 0.0]), "within 24.4 um"),
+        (dict(angle_rad=0.0), "within 0.0 um"),
+    ],
+)
+def test_a_design_without_sense_is_refused(wrong, words):
+    """Fails if a size of zero, a fold or two spectra in one place make a camera."""
+    replace(LENSLETS, dispersion_um=[1970.0, 0.0])
+    with pytest.raises(ValueError, match=words):
+        replace(LENSLETS, **wrong)
+
+
+def test_a_detector_of_another_scale_is_refused():
+    """Fails if spectra that are 10 percent too long go through without a word."""
+    LENSLETS.check_detector(PixelGrid.regular((290, 310), PIXEL, "arcsec"))
+    for wrong in (0.5, 1.1, 1.001):
+        grid = PixelGrid.regular((900, 900), wrong * PIXEL, "arcsec")
+        with pytest.raises(ValueError, match=r"pixel_scale_arcsec=spectrograph\."):
+            LENSLETS.check_detector(grid)
 
 
 def test_the_solution_has_derivatives():
