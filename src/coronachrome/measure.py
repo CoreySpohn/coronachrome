@@ -4,6 +4,7 @@ from collections.abc import Mapping, Sequence
 
 import equinox as eqx
 import jax.numpy as jnp
+from hwoutils import linalg
 from hwoutils.leaves import as_float_leaf
 from hwoutils.precision import require_float64
 from hwoutils.status import is_unknown
@@ -115,7 +116,7 @@ def _fit(law, data, status, response, columns, model, names) -> tuple[Factor, Ar
     # Scaled to a unit diagonal, so that channels of any brightness are treated alike.
     size = jnp.sqrt(jnp.diagonal(information))
     scale = jnp.where(size > 0, 1 / jnp.where(size > 0, size, 1.0), 0.0)
-    values, vectors = jnp.linalg.eigh(scale[:, None] * information * scale)
+    values, vectors = linalg.eigh(scale[:, None] * information * scale)
     # What no pixel tells apart stays open, and the factor says so.
     seen = values > len(names) * jnp.finfo(values.dtype).eps * values[-1]
     root = jnp.sqrt(jnp.where(seen, values, 1.0))
