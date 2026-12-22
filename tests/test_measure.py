@@ -291,8 +291,8 @@ def test_each_exposure_has_its_own_response(bench):
     np.testing.assert_allclose(*covariances, rtol=1e-7, atol=1e-9)
 
 
-def test_a_level_of_the_response_is_an_unknown(bench):
-    """Fails if a level of the response counts twice or counts from zero.
+def test_a_level_is_an_unknown_unless_it_is_held(bench):
+    """Fails if a level is held without a word, counts twice or counts from zero.
 
     With its prior added it has to give what the law gives that integrates it out. The
     law holds the pattern once and the frame 1.1 times.
@@ -306,8 +306,12 @@ def test_a_level_of_the_response_is_an_unknown(bench):
     spectrum = measure(bench, known, data, levels=levels)
     kept = only(spectrum).factor
     assert spectrum.levels == ("a.disk",) and inside.names == kept.names[:-1]
+    held = measure(bench, known, data, levels=levels, held=["a.disk"])
+    assert held.levels == () and only(held).factor.names == inside.names
     other = only(measure(bench, known, data, shared={"a.disk": pattern[None]})).factor
     np.testing.assert_array_equal(other.rows, kept.rows)
+    with pytest.raises(ValueError, match="no level"):
+        measure(bench, known, data, levels=levels, held=["disk"])
     due = 0.1 + only(spectrum)._responses[-1] @ flux
     np.testing.assert_allclose(kept.gaussian().mean[-1], due, rtol=1e-9)
     prior = replace(

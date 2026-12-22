@@ -59,7 +59,9 @@ through `shared`.
 
 The response of each exposure comes from the maker of the frames, such as
 `source_response` of `coronagraphoto`, with the wavelength rule, the time of the
-light and the star. The caller names the measurement once, and two measurements of one name cannot be joined.
+light, the star and the levels of dust and sky. Those levels are unknowns of the
+result unless the call names them in `held`. The caller names the measurement
+once, and two measurements of one name cannot be joined.
 
 The result is an `optixstuff` `Spectrum`. A fit of an atmosphere asks it what the
 data expect from a model spectrum, with `spectrum.expected` or

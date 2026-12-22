@@ -23,6 +23,7 @@ def measure_spectrum(
     *,
     name: str,
     edges_nm: ArrayLike | None = None,
+    held: Sequence[str] = (),
     shared: Mapping[str, ArrayLike] | None = None,
 ) -> Spectrum:
     """Return the spectrum of a source in the frames of a law.
@@ -31,6 +32,11 @@ def measure_spectrum(
     at once, with the covariance of the law. Light that the spectrum shares pixels with
     is separated and not subtracted, bad pixels are left out, and whatever the law
     integrates over, such as a drift or a star image, is in the errors.
+
+    **The levels of dust and sky are unknowns** that are measured with the channels,
+    unless ``held`` names them. A level that is held wrong by a few percent changes the
+    continuum and the depth of a line by much more, and the goodness of fit of the
+    frames does not show it. Freeing them costs a few percent in the errors.
 
     **The channels are only coordinates**, and a channel is not the mean of the spectrum
     in it: next to a deep line the two differ by several percent, whatever the noise.
@@ -55,6 +61,8 @@ def measure_spectrum(
             and two measurements of one name cannot be joined.
         edges_nm: Edges of the channels in nm, increasing, shape (C + 1,), inside the
             band. None takes the pieces of the wavelength rule.
+        held: Levels that are known exactly, by their names in the response, such as
+            ``"b.local_sky"``. They stay at the value of the sky.
         shared: What one unit of another unknown adds to the frames, shape (E, ny, nx)
             each. It stays a coordinate of the result, without a prior, and **counts
             from the value that the mean of the law holds**: 0.1 for a background that
@@ -86,7 +94,10 @@ def measure_spectrum(
             "one spectrum comes from exposures of one instrument and target"
         )
     levels = list(response[0].levels)
-    if twice := sorted(set(levels) & set(shared)):
+    if unknown := sorted(set(held) - set(levels)):
+        raise ValueError(f"no level {unknown}, only {levels}")
+    free = [level for level in levels if level not in held]
+    if twice := sorted(set(free) & set(shared)):
         raise ValueError(f"{twice} is a level of the response already")
     if edges_nm is None:
         edges = np.array([rule.band.low_nm, *(piece[1] for piece in rule.pieces)])
@@ -97,12 +108,12 @@ def measure_spectrum(
     words = jnp.stack([jnp.bitwise_or.reduce(one.image.status, 0) for one in response])
     images = jnp.stack([one.image.data for one in response])
     columns = jnp.tensordot(images, basis, (1, 0))
-    more = [jnp.stack([one.levels[level] for one in response]) for level in levels]
+    more = [jnp.stack([one.levels[level] for one in response]) for level in free]
     more += [jnp.asarray(image) for image in shared.values()]
     if more:
         columns = jnp.concatenate([columns, jnp.stack(more, axis=-1)], axis=-1)
     count = edges.size - 1
-    names = (*(f"{name}.flux[{i}]" for i in range(count)), *levels, *shared)
+    names = (*(f"{name}.flux[{i}]" for i in range(count)), *free, *shared)
     held_flux = jnp.stack([one.held for one in response])
     data, words = jnp.asarray(data), jnp.asarray(status) | words
     factor, responses = _fit(law, data, words, images, columns, held_flux, names)
