@@ -18,7 +18,7 @@ from coronachrome.render import IFSRenderer, spatial_sample
 
 
 @pytest.mark.parametrize("entry", [marginal_covariance, unmodeled_covariance])
-def test_nuisance_covariance_refuses_float32(entry, precision):
+def test_nuisance_covariance_refuses_float32(entry):
     """Nuisance covariance requires x64 and a float64 dispersion operator."""
     renderer, _ = make_renderer(n=1, n_bands=1)
     basis = jnp.ones((1, 1, 1))
@@ -27,8 +27,7 @@ def test_nuisance_covariance_refuses_float32(entry, precision):
             lambda ir: ir.det_vals, renderer.ir, renderer.ir.det_vals.astype(COARSEST)
         )
     )
-    remedy = "canonical" if precision == np.float64 else "enable_x64"
-    with pytest.raises(PrecisionError, match=rf"{entry.__name__}.*{remedy}"):
+    with pytest.raises(PrecisionError, match=rf"{entry.__name__}.*canonical"):
         entry(renderer, basis, basis, nuisance_cov=jnp.ones(1))
 
 
@@ -98,7 +97,6 @@ def test_amplitude_basis_contracts_to_a_scaled_template():
     assert jnp.allclose(contracted, direct, rtol=1e-10, atol=1e-12)
 
 
-@pytest.mark.float64_only(reason="nuisance covariance requires float64")
 def test_marginal_without_nuisance_is_the_conditional_fisher_inverse():
     """No nuisance block means the plain (C^T W C)^-1 of the science block."""
     r, n_bands = make_renderer(**RENDERER)
@@ -110,7 +108,6 @@ def test_marginal_without_nuisance_is_the_conditional_fisher_inverse():
     assert np.allclose(np.asarray(cov), ref, rtol=1e-6, atol=1e-12)
 
 
-@pytest.mark.float64_only(reason="nuisance covariance requires float64")
 def test_marginal_equals_the_joint_inverse_science_block():
     """The Schur complement matches the science block of the full joint inverse."""
     r, n_bands = make_renderer(**RENDERER)
@@ -132,7 +129,6 @@ def test_marginal_equals_the_joint_inverse_science_block():
     )
 
 
-@pytest.mark.float64_only(reason="nuisance covariance requires float64")
 def test_marginalizing_costs_information_but_less_than_ignoring():
     """Conditional <= marginal <= unmodeled, per wavelength."""
     r, n_bands = make_renderer(**RENDERER)
@@ -153,7 +149,6 @@ def test_marginalizing_costs_information_but_less_than_ignoring():
     assert float(jnp.max(unmodeled / conditional)) > 1.05
 
 
-@pytest.mark.float64_only(reason="nuisance covariance requires float64")
 def test_weights_scale_the_covariance_inversely():
     """Doubling the inverse-variance weights halves the covariance."""
     r, n_bands = make_renderer(**RENDERER)
@@ -170,7 +165,6 @@ def test_weights_scale_the_covariance_inversely():
     assert jnp.allclose(cov2, 0.5 * cov1, rtol=1e-6)
 
 
-@pytest.mark.float64_only(reason="nuisance covariance requires float64")
 def test_degenerate_nuisance_destroys_the_science_information():
     """A nuisance equal to the science block leaves nothing identifiable."""
     r, n_bands = make_renderer(**RENDERER)
@@ -184,7 +178,6 @@ def test_degenerate_nuisance_destroys_the_science_information():
     assert float(jnp.min(degenerate / conditional)) > 1e6
 
 
-@pytest.mark.float64_only(reason="nuisance covariance requires float64")
 def test_marginal_covariance_matches_monte_carlo():
     """The closed form reproduces the joint estimator's sampling covariance."""
     r, n_bands = make_renderer(**RENDERER)

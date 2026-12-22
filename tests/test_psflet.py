@@ -10,7 +10,6 @@ from hwoutils.testing import assert_precision_closed, precision_pair, ulps
 from coronachrome.psflet import gaussian_psflet, moffat_psflet, psflet_weights
 
 
-@pytest.mark.float64_only(reason="precision_pair and jaxpr audit require x64")
 @pytest.mark.parametrize(
     "profile", ["gaussian", "moffat", "smeared_gaussian", "smeared_moffat"]
 )

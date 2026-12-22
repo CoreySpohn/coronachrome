@@ -59,12 +59,11 @@ def test_rejects_wrong_n_channels():
 
 
 @pytest.mark.parametrize("form", ["sparse", "axes"])
-@pytest.mark.float32_only(reason="checks the default float32 overlap-weight dtype")
-def test_overlap_weights_are_strong_leaves_under_x32(form):
+def test_overlap_weights_are_strong_leaves(form):
     """Fails if the IR holds NumPy or weakly typed collection overlap weights.
 
     The overlap arrives from optixstuff's footprint_overlap as strong leaves:
-    weights are float32 and integer indices stay int32. Truth source: the leaf
+    weights are float64 and integer indices stay int32. Truth source: the leaf
     rule; dtypes are exact, so there is no tolerance.
     """
     if form == "axes":
@@ -80,7 +79,7 @@ def test_overlap_weights_are_strong_leaves_under_x32(form):
         assert overlap.sparse is not None
     held = _ir(overlap).collection_overlap
     group = held.axes if form == "axes" else held.sparse
-    dtypes = [jnp.float32] * 2 if form == "axes" else [jnp.int32] * 2 + [jnp.float32]
+    dtypes = [jnp.float64] * 2 if form == "axes" else [jnp.int32] * 2 + [jnp.float64]
     for leaf, dtype in zip(group, dtypes, strict=True):
         assert isinstance(leaf, jax.Array)
         assert leaf.dtype == dtype

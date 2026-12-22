@@ -193,7 +193,6 @@ def test_lstsq_recovers_sharp_dip_spaxel():
     assert float(z_hat[ch][11]) < 0.2
 
 
-@pytest.mark.float64_only(reason="GLS spectrum covariance requires float64")
 def test_spectrum_covariance_matches_dense_block():
     """Per-channel covariance equals the dense (H^T W H)^-1 channel block."""
     r, n_bands = make_renderer()
@@ -212,7 +211,6 @@ def test_spectrum_covariance_matches_dense_block():
         assert np.allclose(cov[i], ref, rtol=1e-3, atol=1e-8)
 
 
-@pytest.mark.float64_only(reason="GLS spectrum covariance requires float64")
 def test_spectrum_covariance_many_channels_matches_dense():
     """The lax.map path matches dense (H^T W H)^-1 blocks across many channels."""
     r, n_bands = make_renderer()
@@ -227,7 +225,7 @@ def test_spectrum_covariance_many_channels_matches_dense():
 
 
 @pytest.mark.parametrize("entry", [spectrum_covariance, spectrum_errorbars])
-def test_extraction_uncertainty_refuses_float32(entry, precision):
+def test_extraction_uncertainty_refuses_float32(entry):
     """A float32 dispersion operator is refused even when x64 is enabled."""
     renderer, _ = make_renderer(n=1, n_bands=1)
     renderer = IFSRenderer(
@@ -235,12 +233,10 @@ def test_extraction_uncertainty_refuses_float32(entry, precision):
             lambda ir: ir.det_vals, renderer.ir, renderer.ir.det_vals.astype(COARSEST)
         )
     )
-    remedy = "canonical" if precision == np.float64 else "enable_x64"
-    with pytest.raises(PrecisionError, match=rf"{entry.__name__}.*{remedy}"):
+    with pytest.raises(PrecisionError, match=rf"{entry.__name__}.*canonical"):
         entry(renderer, channels=[0])
 
 
-@pytest.mark.float64_only(reason="GLS spectrum covariance requires float64")
 def test_spectrum_errorbars_is_sqrt_diag():
     """Error bars equal sqrt of the covariance block diagonal."""
     r, _n_bands = make_renderer()
@@ -250,7 +246,6 @@ def test_spectrum_errorbars_is_sqrt_diag():
     assert jnp.allclose(err, jnp.sqrt(jnp.diagonal(cov, axis1=-2, axis2=-1)))
 
 
-@pytest.mark.float64_only(reason="GLS spectrum covariance requires float64")
 def test_errorbars_scale_as_sqrt_noise():
     """Doubling the per-pixel noise variance scales error bars by sqrt(2)."""
     r, _n_bands = make_renderer()
@@ -263,7 +258,6 @@ def test_errorbars_scale_as_sqrt_noise():
     assert jnp.allclose(err_n2 / err_n1, jnp.sqrt(2.0), rtol=1e-3)
 
 
-@pytest.mark.float64_only(reason="GLS spectrum covariance requires float64")
 def test_covariance_montecarlo_coverage():
     """Predicted covariance matches the empirical covariance of the GLS estimator."""
     r, n_bands = make_renderer()
@@ -292,7 +286,6 @@ def test_covariance_montecarlo_coverage():
 
 @vv.case("ifs-noise-seam", "code-verification")
 @vv.seam("optixstuff", "coronachrome")
-@pytest.mark.float64_only(reason="GLS spectrum covariance requires float64")
 def test_detector_variance_one_lenslet_one_band():
     """Fails if detector noise is duplicated or count variance becomes a rate.
 
@@ -425,7 +418,7 @@ def _edgemake_renderer(xc, half, sigma=0.7):
 
 
 def test_matched_filter_recovers_flux_of_a_deeply_clipped_edge_column():
-    """Recover the input flux from a clipped tail in both lanes.
+    """Recover the input flux from a clipped tail.
 
     The reference is 10 electrons. Allow two stamp reductions and six scalar
     roundings for normalization, products and divisions.
@@ -452,8 +445,8 @@ def test_matched_filter_faint_column_derivative(signal):
     """Fails if the faint-column quotient or its derivative underflows.
 
     The float64 analytic y/a and -y/a**2 allow eight rounding operations:
-    two casts and six scalar operations for scaling and differentiating. In
-    the float64 process the same relative bound also checks the precision pair.
+    two casts and six scalar operations for scaling and differentiating. The same
+    relative bound also checks the precision pair.
     """
     renderer, _ = make_renderer(n=1, n_bands=1)
     weight = 1e-10
@@ -471,8 +464,7 @@ def test_matched_filter_faint_column_derivative(signal):
     np.testing.assert_array_equal(
         np.abs(np.asarray(actual) - expected) <= np.asarray(tol), True
     )
-    if actual.dtype == np.float64:
-        precision_pair(evaluate, inputs, bound=float(ulps(8, np.float32(1))), scale=0)
+    precision_pair(evaluate, inputs, bound=float(ulps(8, np.float32(1))), scale=0)
 
 
 _FLOOR = float(np.sqrt(np.finfo(COARSEST).tiny))
@@ -489,7 +481,7 @@ _FLOOR = float(np.sqrt(np.finfo(COARSEST).tiny))
     ],
 )
 def test_extraction_support_at_float32_floor(tap, n_taps, inv_variance, supported):
-    """Support includes equality after float32 weighting in either lane.
+    """Support includes equality after float32 weighting.
 
     Equal taps give 1/tap within one cast and one division for matched
     filtering, or eight roundings for equilibration and the scalar solve.
@@ -512,7 +504,7 @@ def test_extraction_support_at_float32_floor(tap, n_taps, inv_variance, supporte
 
 @pytest.mark.parametrize("signal", [1e38, float(np.finfo(COARSEST).tiny)])
 def test_matched_filter_four_half_strength_taps(signal):
-    """Four half-strength taps recover twice the stored signal in either lane.
+    """Four half-strength taps recover twice the stored signal.
 
     The tap normalization and final factor of two are exact. Allow three
     additions, one division by the accumulation scale and one rescaling.
@@ -526,7 +518,6 @@ def test_matched_filter_four_half_strength_taps(signal):
         assert abs(flux - float(expected)) <= ulps(5, expected)
 
 
-@pytest.mark.float64_only(reason="GLS spectrum covariance requires float64")
 def test_covariance_derivative_at_zero_pixel_weight():
     """Two distinct quarter-strength taps give variance 16/(1+w).
 
@@ -546,7 +537,6 @@ def test_covariance_derivative_at_zero_pixel_weight():
         np.testing.assert_array_equal(run(jnp.asarray(0.0)), [16.0, -16.0])
 
 
-@pytest.mark.float64_only(reason="GLS spectrum covariance requires float64")
 def test_covariance_is_finite_for_a_faint_supported_weight():
     """One faint supported coefficient has variance 1/a**2 within eight ops."""
     r, _ = make_renderer(n=1, n_bands=1)
@@ -569,7 +559,6 @@ def test_a_column_with_no_support_is_removed_not_nan():
     assert float(extract_spectra(r, detector).data.sum()) == 0.0
 
 
-@pytest.mark.float64_only(reason="GLS spectrum covariance requires float64")
 @pytest.mark.parametrize("weight", [0.0, 1e-20])
 def test_covariance_of_column_with_no_support_is_infinite(weight):
     """Fails if a dead or below-floor column has finite or NaN variance."""
@@ -611,7 +600,6 @@ def test_lstsq_second_call_compiles_nothing():
     assert _warm_and_count(call) == 0
 
 
-@pytest.mark.float64_only(reason="GLS spectrum covariance requires float64")
 def test_covariance_second_call_compiles_nothing():
     """Fails if the covariance or the basis Fisher compiles again at one shape."""
     from coronachrome.extract import marginal_covariance

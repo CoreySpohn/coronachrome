@@ -141,13 +141,10 @@ sum electron `Rates` source bands before calling detector moments, so each
 physical detector pixel pays dark, CIC and read noise once. They return Images
 of counts, variance, and inverse variance. No local detector noise law is used.
 
-The stack runs in float32 by default, and in float64 when the global JAX `x64` flag
-is set. The forward model, the matched filter, and a well-sampled least-squares
-extraction are float32-safe even for large lenslet grids, helped by the column
-equilibration above. Two cases need more care. An over-sampled spectrum (more
-wavelengths than the micro-spectrum resolves) makes neighboring columns of $H$
-near-duplicate, so the normal equations turn near-singular and the float32 solve can
-break down. Reduce the wavelength count, enable x64, or raise `damping`.
+Run the stack with JAX double precision enabled. An oversampled spectrum
+(more wavelengths than the micro-spectrum resolves) makes neighboring
+columns of $H$ nearly identical. If the normal equations become nearly
+singular, reduce the wavelength count or raise `damping`.
 
 Covariance and error bars require both an x64-enabled process and a renderer
 with a float64 dispersion operator. Call `hwoutils.precision.enable_x64()`

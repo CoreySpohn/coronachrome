@@ -158,7 +158,7 @@ detector basis. {func}`~coronachrome.marginal_covariance`,
 operator. Call `hwoutils.precision.enable_x64()` before constructing the
 renderer and its inputs, as in the example above. In an x64-enabled process
 you can also supply an existing float64 renderer. These APIs raise
-`hwoutils.precision.PrecisionError` for a float32 renderer or a float32 process.
+`hwoutils.precision.PrecisionError` if either requirement is unmet.
 
 ## Choosing the nuisance basis
 

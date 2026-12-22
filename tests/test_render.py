@@ -48,7 +48,6 @@ def _precision_renderer():
     return renderer, focal_image(cube, ir.fp_grid, measure=Measure.density("grid"))
 
 
-@pytest.mark.float64_only(reason="precision_pair and jaxpr audit require x64")
 @pytest.mark.parametrize(
     "entry",
     [
@@ -144,7 +143,6 @@ def test_det_vals_is_the_only_values_leaf():
     assert jnp.array_equal(r.dispersion_operator.data, ir.det_vals.ravel())
 
 
-@pytest.mark.float64_only(reason="central difference needs float64")
 def test_freeing_det_vals_moves_image_and_gradient():
     """Scaling the one values leaf scales the image; its gradient is checked."""
     r, ir, fp, n_bands = _renderer()

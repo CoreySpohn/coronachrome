@@ -2,11 +2,10 @@
 
 The stored arrays are the CPU output of ``extract_spectra``, ``spectrum_covariance``,
 ``marginal_covariance`` and ``unmodeled_covariance`` on the fixtures of
-``test_extract.py`` and ``test_marginal.py``, one set per precision lane (the
-covariance and oversampled cases exist in the float64 lane only). Every entry
+``test_extract.py`` and ``test_marginal.py``. Every entry
 is held to a number of roundings of its own peak magnitude, set at ``_BOUND``
-with its basis. Set CORONACHROME_REGEN_GOLDEN=1 and run this file in each lane
-to rewrite the lane's entries after an intended numerical change.
+with its basis. Set CORONACHROME_REGEN_GOLDEN=1 and run this file to
+rewrite the entries after an intended numerical change.
 """
 
 from pathlib import Path
@@ -35,11 +34,9 @@ GOLDEN = Path(__file__).parent / "data" / "extract_reference.npz"
 # stop at the same CG tolerance, so they differ only by round-off carried through
 # the iteration. Mac, against the stored arrays (repeat runs agree exactly; the
 # oversampled case is measured against the previous solver, from which the
-# restructured solver was stored): at most 1.63 roundings in float64 and 1.49 in
-# float32 for the original cases, 12.4 for the oversampled case in float64, and
-# exactly zero for every key with the current sibling heads. Linux runner: the
-# float32 lane peaks at 2.0 roundings (``lstsq_damped``), inside 64. In float64
-# the four marginal keys, whose peaks are 1e13 to 1e14 because the nuisance
+# restructured solver was stored): at most 1.63 roundings for the original cases,
+# 12.4 for the oversampled case, and zero with the current sibling heads.
+# On Linux, the four marginal keys, whose peaks are 1e13 to 1e14 because the nuisance
 # block is nearly singular, carry the round-off of that conditioning: the worst
 # (``marginal_flat``) was 39.9 roundings on one runner build and 65.7 on the
 # next, with no change on the Mac, so the Linux maximum is taken as 65.7 and
@@ -144,7 +141,7 @@ def _marginal_case(kind):
     return run
 
 
-_F64_ONLY = {
+CASES = {
     "lstsq_oversampled": _oversampled_case(),
     "covariance_plain": _covariance_case(),
     "covariance_weighted": _covariance_case(weighted=True),
@@ -154,9 +151,6 @@ _F64_ONLY = {
     "marginal_proper": _marginal_case("marginal"),
     "marginal_flat": _marginal_case("flat"),
     "unmodeled": _marginal_case("unmodeled"),
-}
-
-CASES = {
     "lstsq_plain": _lstsq_case(),
     "lstsq_weighted": _lstsq_case(weighted=True),
     "lstsq_damped": _lstsq_case(damping=1e-2),
@@ -165,18 +159,15 @@ CASES = {
 }
 
 
-def compute(lane):
-    """Return every case that exists in the lane, by name.
+def compute():
+    """Return every case, by name.
 
     A case with non-finite entries (a removed column has an infinite variance)
     is split into its finite part with zeros in place, and a boolean ``_finite``
     mask that is compared exactly. The non-finite entries must all be +inf.
     """
-    cases = dict(CASES)
-    if lane == "float64":
-        cases.update(_F64_ONLY)
     values = {}
-    for name, case in cases.items():
+    for name, case in CASES.items():
         got = case()
         finite = np.isfinite(got)
         if finite.all():
@@ -189,11 +180,11 @@ def compute(lane):
 
 
 # One test holds every case, because the stored file is checked as a whole; the
-# float64 lane solves them all in about 5 s, so it is a medium test.
+# solver processes them all in about 5 s, so it is a medium test.
 @pytest.mark.medium
 def test_extraction_matches_stored(precision):
     """Each extracted cube or covariance equals the stored CPU output."""
     if jax.default_backend() != "cpu":
         pytest.skip("the stored arrays are CPU output")
-    values = compute(np.dtype(precision).name)
+    values = compute()
     stored_reference(GOLDEN, precision, values, _bound, "CORONACHROME_REGEN_GOLDEN")

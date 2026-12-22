@@ -1,11 +1,11 @@
 """Pin of the compiled operator leaves for two build fixtures.
 
-The stored arrays are the CPU output of the builder, one set per precision
-lane. Integer and boolean leaves must match exactly. Float leaves are held to
+The stored arrays are the CPU output of the builder in float64.
+Integer and boolean leaves must match exactly. Float leaves are held to
 a few roundings of each leaf's peak magnitude: XLA vectorizes differently on
 macOS and Linux, so the same build differs by round-off across platforms.
-Set CORONACHROME_REGEN_GOLDEN=1 and run this file in each lane to rewrite the
-lane's entries after an intended numerical change.
+Set CORONACHROME_REGEN_GOLDEN=1 and run this file to rewrite the
+reference entries after an intended numerical change.
 """
 
 from pathlib import Path
@@ -72,9 +72,8 @@ def _leaves(ir):
 
 # Roundings allowed per float leaf, at the leaf's peak magnitude. Basis: a
 # cross-platform change in summation order. Mac against the stored leaves:
-# exactly zero in both lanes (repeat runs agree). Linux runner: at most 8.0
-# roundings in float64 (``collection_overlap.sparse``) and 2.6 in float32
-# (``det_vals``); four times the larger is 32, inside 64, so 64 stays.
+# exactly zero in float64. The Linux maximum of 8.0 roundings for
+# ``collection_overlap.sparse`` fits within 64 even with a factor of four.
 _BOUND = PeakUlps(64)
 
 

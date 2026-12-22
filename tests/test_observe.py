@@ -90,8 +90,8 @@ def test_observe_returns_one_plane_that_is_the_sum_of_the_band_renders():
     SRQ: mean electron counts per detector pixel. Truth source: linearity of
     the dispersion operator, the frame of the whole cube equals the sum of the
     frames of each band alone, with the detector's dark and CIC counts added
-    once per pixel (not once per band). Tolerance basis: rtol 1e-5 float32 and
-    1e-12 float64 on counts of order 1e2 (a sum of nb partial frames).
+    once per pixel (not once per band). Tolerance basis: rtol 1e-12
+    in float64 on counts of order 1e2 (a sum of nb partial frames).
     """
     renderer, detector = _world()
     cube = _cube(renderer)
@@ -114,9 +114,8 @@ def test_observe_returns_one_plane_that_is_the_sum_of_the_band_renders():
     ]
     frame = sum(each) * plan.frame_time_s * plan.n_frames
     dark = (0.01 * plan.frame_time_s + 0.002) * plan.n_frames
-    tol = (
-        1e-12 if jax.config.jax_enable_x64 and cube.data.dtype == jnp.float64 else 1e-5
-    )
+    assert cube.data.dtype == jnp.float64
+    tol = 1e-12
     np.testing.assert_allclose(data.image.data[0], frame + dark, rtol=tol, atol=tol)
     variance = frame + dark + 3.0**2 * plan.n_frames
     np.testing.assert_allclose(data.variance[0], variance, rtol=tol, atol=tol)
@@ -191,7 +190,6 @@ def test_a_noisy_draw_has_the_stated_variance(ideal):
     assert abs(float(jnp.mean(z**2)) - 1.0) < 5 * ((2 + 1 / 20) / n) ** 0.5
 
 
-@pytest.mark.float64_only(reason="traces a float32 forward with x64 enabled")
 def test_observe_is_precision_closed():
     """Fails if the dispersed frame widens a float32 scene with x64 enabled.
 

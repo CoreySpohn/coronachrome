@@ -52,7 +52,6 @@ def _build(d=None, **kw):
     )
 
 
-@pytest.mark.float64_only(reason="precision_pair and jaxpr audit require x64")
 @pytest.mark.parametrize("grid_kind", ["square", "hex"])
 @pytest.mark.parametrize("entry", ["lenslet_positions", "lenslet_cell_centers"])
 def test_lenslet_geometry_precision_closure(grid_kind, entry):
@@ -75,7 +74,6 @@ def test_lenslet_geometry_precision_closure(grid_kind, entry):
     precision_pair(evaluate, args, bound=float(ulps(16, np.float32(1))))
 
 
-@pytest.mark.float64_only(reason="precision_pair and jaxpr audit require x64")
 def test_band_response_precision_closure():
     """Allow 24 rounding units for the normalized band-constant response.
 
@@ -95,7 +93,6 @@ def test_band_response_precision_closure():
     precision_pair(_band_response, args, bound=float(ulps(24, np.float32(1))))
 
 
-@pytest.mark.float64_only(reason="build a float32 IR inside the x64 lane")
 def test_ir_build_preserves_model_precision():
     """Store narrow operator leaves and retain central-footprint agreement.
 
@@ -191,7 +188,6 @@ def test_ir_build_accepts_layout_override():
     assert int(ir.det_rows[0, 0, 4]) == 4 * 9 + 5
 
 
-@pytest.mark.float64_only(reason="precision_pair and jaxpr audit require x64")
 @pytest.mark.parametrize("corrected", [False, True])
 @pytest.mark.parametrize(
     "closed_dispersion",

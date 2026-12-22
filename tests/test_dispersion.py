@@ -11,7 +11,6 @@ from coronachrome.dispersion import lenslet_centroids
 from coronachrome.grids import square_grid
 
 
-@pytest.mark.float64_only(reason="precision_pair and jaxpr audit require x64")
 def test_lenslet_centroids_precision_closure():
     """Allow 16 rounding units for trig, rotation, scale and two offsets.
 
@@ -46,18 +45,17 @@ def test_centroids_shape_and_center():
 
 
 @pytest.mark.parametrize("offset_dtype", [np.float32, np.float64])
-def test_centroids_numpy_positions_match_jit(precision, offset_dtype):
-    """An unrotated half-step preserves a wide dispersion offset when available."""
+def test_centroids_numpy_positions_match_jit(offset_dtype):
+    """An unrotated half-step preserves the dispersion offset dtype."""
     positions = np.array([[0.5, -0.25]], dtype=np.float32)
     offsets = np.array([0.25 + 2**-31], dtype=offset_dtype)
-    dtype = np.float32 if precision == np.float32 else offset_dtype
-    expected = 5 + offsets.astype(dtype)
+    expected = 5 + offsets
 
     def evaluate(positions, offsets):
         return lenslet_centroids(positions, 2.0, 0.0, offsets, (9, 9))
 
     for evaluate_fn in (evaluate, jax.jit(evaluate)):
         xc, yc = evaluate_fn(positions, offsets)
-        assert xc.dtype == yc.dtype == dtype
+        assert xc.dtype == yc.dtype == offset_dtype
         np.testing.assert_array_equal(xc, [expected])
         np.testing.assert_array_equal(yc, [[3.5]])

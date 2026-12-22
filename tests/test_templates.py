@@ -47,7 +47,6 @@ def _gaussian_pack(lam, sigma=0.7, ref_nm=660.0, **kwargs):
     )
 
 
-@pytest.mark.float64_only(reason="precision_pair and jaxpr audit require x64")
 @pytest.mark.parametrize(
     ("n_waves", "host_wavelength"), [(1, False), (2, False), (2, True)]
 )
@@ -103,22 +102,19 @@ def test_close_template_wavelengths_use_local_differences():
     bound = float(ulps(16, np.float32(1)))
     for evaluate_fn in (evaluate, jax.jit(evaluate)):
         np.testing.assert_allclose(evaluate_fn(*narrow), 0.338, atol=0, rtol=bound)
-    if dx.dtype == np.float64:
-        assert_precision_closed(evaluate, *narrow)
-        precision_pair(evaluate, args, bound=bound)
+    assert_precision_closed(evaluate, *narrow)
+    precision_pair(evaluate, args, bound=bound)
 
 
 @pytest.mark.parametrize("wave_dtype", [np.float32, np.float64])
-def test_traced_template_query_preserves_local_spacing(precision, wave_dtype):
+def test_traced_template_query_preserves_local_spacing(wave_dtype):
     """A slope of 1000/nm exposes rounding of either decimal knot.
 
-    The reference uses the actual query supplied to JAX in each lane. Allow
+    The reference uses the actual query supplied to JAX. Allow
     eight rounding units for the fractional distance and four bilinear taps.
     """
     lo, hi = 650.00001, 650.00101
     wave = wave_dtype(650.000338)
-    if precision == np.float32:
-        wave = np.float32(wave)
     pack = PsfletPack(
         jnp.broadcast_to(
             jnp.array([0.0, 1.0], dtype=jnp.float32)[None, :, None, None],
