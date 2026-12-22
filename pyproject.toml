@@ -79,7 +79,7 @@ convention = "google"
 
 [tool.pytest.ini_options]
 addopts = "-p hwoutils.testing.precision"
-default_precision = "float32"
+default_precision = "float64"
 precision_guard_enforce = true
 filterwarnings = [
     "error",
