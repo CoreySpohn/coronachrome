@@ -1,7 +1,6 @@
 """Integrate focal-plane Images and apply the sparse dispersion operator."""
 
 import equinox as eqx
-import jax
 import jax.numpy as jnp
 from jax.experimental.sparse import BCOO
 from optixstuff.grids import Image, Measure, integrate_footprints
@@ -153,17 +152,3 @@ class IFSRenderer(eqx.Module):
         """Integrate cells and disperse their flux onto the detector."""
         z = spatial_sample(cube, self.ir)
         return self.detector_image(self.dispersion_operator @ z.ravel(), cube.quantity)
-
-    @eqx.filter_jit
-    def forward_streaming(self, cube: Image):
-        """Integrate cells and disperse with a per-band scatter-add scan."""
-        ir = self.ir
-        z = spatial_sample(cube, ir)
-
-        def body(detector, w):
-            contrib = ir.det_vals[:, w, :] * z[:, w, None]
-            return detector.at[ir.det_rows[:, w, :].ravel()].add(contrib.ravel()), None
-
-        det0 = jnp.zeros(ir.det_shape[0] * ir.det_shape[1], dtype=z.dtype)
-        detector, _ = jax.lax.scan(body, det0, jnp.arange(ir.n_bands))
-        return self.detector_image(detector, cube.quantity)

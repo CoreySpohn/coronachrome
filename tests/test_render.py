@@ -10,7 +10,6 @@ import numpy as np
 import pytest
 from conftest import bands_at, focal_image, sky_grid, square_rectangle_area
 from hwoutils.leaves import canonical
-from hwoutils.numerics import roundoff
 from hwoutils.testing import assert_precision_closed, precision_pair, ulps
 from optixstuff.disperser import LensletDisperser
 from optixstuff.grids import Image, Measure
@@ -53,7 +52,6 @@ def _precision_renderer():
         "spatial_sample",
         "dispersion_operator",
         "forward_spmv",
-        "forward_streaming",
     ],
 )
 def test_render_precision_closure(_precision_renderer, entry):
@@ -221,13 +219,10 @@ def test_end_to_end_point_source_lands_on_detector():
     )
 
 
-def test_square_grid_pipeline_streaming_matches_spmv():
-    """Square cell flux and streaming agree with the area and sparse references.
+def test_an_even_density_gives_each_cell_its_area():
+    """Cell roundoff covers up to 16 overlaps of a rotated two-pixel square.
 
-    Cell roundoff covers up to 16 overlaps of a rotated two-pixel square and
-    four scalar roundings for weight storage, products and area conversion.
-    The detector comparison budgets two products and two sums per contributor
-    at the local sum of absolute contributions, including signed cancellation.
+    Four more scalar roundings are for weight storage, products and area conversion.
     """
     r, _, _, _ = _renderer()
     density = focal_image(
@@ -236,16 +231,6 @@ def test_square_grid_pipeline_streaming_matches_spmv():
     flux = spatial_sample(density, r.ir)
     tol = float(ulps(16 + 4, flux.dtype.type(4)))
     np.testing.assert_allclose(flux, 4.0, atol=tol, rtol=0)
-    cube = jnp.sin(jnp.arange(5 * 64 * 64, dtype=float).reshape(5, 64, 64))
-    image = focal_image(cube, r.ir.fp_grid)
-    streaming = r.forward_streaming(image).data
-    sparse = r.forward_spmv(image).data
-    scale = r.forward_spmv(focal_image(jnp.abs(cube), r.ir.fp_grid)).data
-    rows = np.asarray(r.ir.det_rows)[np.asarray(r.ir.det_vals) != 0]
-    n_terms = np.bincount(rows, minlength=scale.size).reshape(scale.shape)
-    np.testing.assert_array_equal(
-        abs(streaming - sparse) <= roundoff(scale, n_ops=4 * n_terms), True
-    )
 
 
 @vv.case("ifs-geometry", "code-verification")

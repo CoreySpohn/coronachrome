@@ -92,15 +92,7 @@ the forward model as one matvec, $y = H\,z$. Here $z$ has shape
 Images; extracted data are `(n_bands, y, x)` on the lenslet sky grid.
 `renderer.channel_spectra(cube)` exposes the `(n_channels, n_bands)` coefficients.
 
-Two equivalent forward implementations are provided and tested against each other:
-
-- `forward_spmv`, the single `BCOO` matrix-vector product.
-- `forward_streaming`, a per-wavelength scatter-add that accumulates each wavelength's
-  PSFlets into the detector.
-
-They give numerically identical results. The streaming form exists for differentiable
-hardware design, where one wants gradients with respect to the dispersion geometry
-itself, not only with respect to the spectra.
+`forward_spmv` is the single `BCOO` matrix-vector product.
 
 ## Extraction
 
