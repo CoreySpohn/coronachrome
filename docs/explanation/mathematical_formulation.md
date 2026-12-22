@@ -124,4 +124,4 @@ the covariance, not just per-pixel photon counting, is needed for honest error b
 | $z = Sf$ (spatial sampling) | {func}`~coronachrome.spatial_sample` |
 | $\hat z = (H^\top W H)^{-1}H^\top W y$ | {func}`~coronachrome.extract_spectra` |
 | $(H^\top W H)^{-1}$ block | {func}`~coronachrome.spectrum_covariance` |
-| $W = 1/N$ | `extraction_weights(renderer, detector, electron_rates, plan)` |
+| $N$ | `detector_statistics(renderer, detector, electron_rates, plan)`, the second image |

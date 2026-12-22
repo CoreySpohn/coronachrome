@@ -110,17 +110,6 @@ def detector_statistics(renderer, detector, electron_rates, plan):
     )
 
 
-def extraction_weights(renderer, detector, electron_rates, plan):
-    """Inverse count-variance Image from detector.mean_and_variance.
-
-    Pixels with zero variance have zero weight, avoiding infinite weights in
-    noiseless/dark-free regions. An ideal noiseless fit can use uniform weights.
-    """
-    _, variance = detector_statistics(renderer, detector, electron_rates, plan)
-    safe = jnp.where(variance.data > 0, variance.data, 1.0)
-    return renderer.detector_image(jnp.where(variance.data > 0, 1 / safe, 0.0), "1/e^2")
-
-
 def _weight_data(renderer, weights):
     return renderer._detector_data(weights) if isinstance(weights, Image) else weights
 
@@ -320,11 +309,8 @@ def spectrum_covariance(
         renderer: An ``IFSRenderer``.
         weights: Per-detector-pixel inverse noise variance ``1/N`` (default
             uniform). For a true detector-noise covariance whose error bars
-            scale with wavelength, use :func:`extraction_weights`, based on
-            ``detector.mean_and_variance(electron_rates, plan)``
-            evaluated on electron Rates of the total dispersed electrons/s and a
-            FramePlan. Collapse source bands before this call so detector noise
-            is paid once per physical detector pixel.
+            scale with wavelength, take the inverse of the second image of
+            :func:`detector_statistics` for the total dispersed rate.
         channels: 1-D array of lenslet channel indices (the spaxels of interest).
         rtol: CG relative tolerance.
         atol: CG absolute tolerance.

@@ -23,7 +23,6 @@ from coronachrome.build import build_ir, detector_centroids
 from coronachrome.extract import (
     detector_statistics,
     extract_spectra,
-    extraction_weights,
     spectrum_covariance,
 )
 from coronachrome.render import IFSRenderer
@@ -286,7 +285,7 @@ def test_detector_variance_one_lenslet_one_band():
     )
     plan = FramePlan(4.0, 2)
     mean, variance = detector_statistics(r, det, rates, plan)
-    weights = extraction_weights(r, det, rates, plan)
+    weights = r.detector_image(1 / variance.data, "1/e^2")
     assert mean.quantity == "e" and variance.quantity == "e^2"
     assert mean.data[1, 1] == 44.5 and variance.data[1, 1] == 107.0
     cov = spectrum_covariance(r, weights=weights, channels=jnp.array([0]))
@@ -347,9 +346,9 @@ def test_detector_statistics_refuses_invalid_rates(detector_setup, kind, message
         detector_statistics(renderer, detector, rates, plan)
     if kind == "status":
         with pytest.raises(eqx.EquinoxRuntimeError, match=message):
-            eqx.filter_jit(extraction_weights)(
-                renderer, detector, rates, plan
-            ).data.block_until_ready()
+            jax.block_until_ready(
+                eqx.filter_jit(detector_statistics)(renderer, detector, rates, plan)
+            )
 
 
 def _edgemake_renderer(xc, half, sigma=0.7):

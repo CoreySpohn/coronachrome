@@ -99,7 +99,7 @@ from coronachrome import (
     IFSRenderer,
     amplitude_basis,
     build_ir,
-    extraction_weights,
+    detector_statistics,
     marginal_covariance,
     spatial_sample,
     unmodeled_covariance,
@@ -120,7 +120,8 @@ nuisance = jax.vmap(
     lambda mode: spatial_sample(replace(planet_template, data=mode), ir)
 )(speckle_modes)
 
-weights = extraction_weights(renderer, detector, electron_rates, plan)
+_, variance = detector_statistics(renderer, detector, electron_rates, plan)
+weights = 1 / variance.data
 conditional = marginal_covariance(renderer, science, weights=weights)
 marginal = marginal_covariance(
     renderer, science, nuisance, weights=weights, nuisance_cov=mode_variance
