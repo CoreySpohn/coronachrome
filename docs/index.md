@@ -25,8 +25,8 @@ so it is JIT-compilable, GPU-capable, and differentiable end to end.
 - **Differentiable.** The forward pass and the extraction both carry gradients, so
   coronachrome can sit inside a fitting or spectral-retrieval loop.
 - **Honest error bars.** The extraction covariance is conditional on a known
-  residual speckle field. When the field is uncertain, the same operator gives
-  the covariance with that uncertainty marginalized instead of assumed away.
+  residual speckle field. When the field is uncertain, `measure_spectrum` fits the
+  spectrum of one source with that uncertainty in its errors.
   See [Measurement covariance](explanation/measurement_covariance).
 - **Sampling contracts.** The focal-plane pixels per lenslet are derived from the
   descriptor's on-sky pitch and the cube plate scale (with build-time coverage and

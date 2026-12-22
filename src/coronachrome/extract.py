@@ -5,12 +5,8 @@ per-lenslet spectra z, shape (n_channels, n_bands)): a noise-weighted least-squa
 solve (a lineax conjugate-gradient solve on the normal equations, matrix-free, with
 stable gradients), and the GLS covariance of that solve for per-wavelength error bars.
 
-The module also carries the parametric face of the same operator: when the
-scene is described by a few basis functions (a planet template with one free
-amplitude per wavelength, plus a residual-speckle mode basis) rather than by a
-free spectrum per spaxel, the measurement covariance follows from the Fisher
-matrix of those basis functions, with the nuisance block marginalized. See
-:func:`marginal_covariance`.
+The spectrum of one source, with the errors that a drift or a star image leaves in it,
+comes from the frames themselves: see :func:`coronachrome.measure.measure_spectrum`.
 """
 
 import equinox as eqx
@@ -20,10 +16,7 @@ import lineax as lx
 from hwoutils.leaves import is_traced, require_range
 from hwoutils.numerics import COARSEST
 from hwoutils.precision import require_float64
-from hwoutils.quadratic import Quadratic
 from optixstuff.grids import Image
-
-from coronachrome.render import spatial_sample
 
 _MIN_COLUMN_NORM = jnp.finfo(COARSEST).tiny ** 0.5
 
@@ -366,182 +359,3 @@ def _covariance_blocks(h, w, d, channels, n_bands, rtol, atol):
     # compilation O(1) and memory bounded, at the cost of running the solves
     # sequentially -- the right trade for an expensive, iterative body.
     return jax.lax.map(block_for_channel, channels)
-
-
-def amplitude_basis(template, ir):
-    """Channel-space basis for one free amplitude per wavelength.
-
-    The characterization science block: a source whose spatial distribution is
-    known at every wavelength (an off-axis PSF at the planet position, say) but
-    whose brightness at each wavelength is the unknown. Column ``j`` carries the
-    template's channel weights in wavelength slot ``j`` and zero elsewhere, so
-    contracting the basis against a spectrum reproduces the spatially sampled,
-    spectrally scaled template.
-
-    Args:
-        template: Focal-plane Image ``(n_bands, ny, nx)`` of the source's spatial
-            distribution per wavelength, in the units the amplitudes are
-            wanted in (normalize each plane to unit sum for amplitudes that
-            mean "total rate at this wavelength").
-        ir: The ``SpatialChannelIR`` whose spatial sampling defines the
-            contraction.
-
-    Returns:
-        Basis of shape ``(n_bands, n_channels, n_bands)``.
-    """
-    z = spatial_sample(template, ir)  # (n_channels, n_bands)
-    eye = jnp.eye(ir.n_bands, dtype=z.dtype)
-    return z[None] * eye[:, None, :]
-
-
-def _prior_precision(nuisance_cov, n_nuisance, dtype):
-    """Prior precision block from a covariance, a diagonal, or None (flat)."""
-    if nuisance_cov is None:
-        return jnp.zeros((n_nuisance, n_nuisance), dtype=dtype)
-    cov = jnp.asarray(nuisance_cov, dtype=dtype)
-    if cov.ndim == 1:
-        return jnp.diag(1.0 / cov)
-    return jnp.linalg.inv(cov)
-
-
-def _prior_covariance(nuisance_cov, dtype):
-    """Dense prior covariance from a covariance or a diagonal."""
-    if nuisance_cov is None:
-        raise ValueError(
-            "unmodeled_covariance needs a nuisance_cov: the inflation it "
-            "reports is the prior spread of the unmodeled term, which is "
-            "unbounded under a flat prior"
-        )
-    cov = jnp.asarray(nuisance_cov, dtype=dtype)
-    return jnp.diag(cov) if cov.ndim == 1 else cov
-
-
-def _basis_fisher(renderer, cols, weights):
-    """Fisher matrix ``C^T H^T W H C`` for channel-space basis columns.
-
-    Matrix-free in the detector dimension: each basis column is pushed through
-    the weighted normal operator ``H^T W H`` (one forward and one adjoint spmv),
-    so the largest array ever formed is ``(n_basis, n_channels * n_bands)`` rather
-    than ``(n_detector_pixels, n_basis)``. The columns are looped with
-    ``lax.map`` for the same bounded-memory reason as
-    :func:`spectrum_covariance`.
-    """
-    w = _pixel_weights(renderer, weights)
-    flat = jnp.asarray(cols).reshape(cols.shape[0], -1)  # (n_basis, ncw)
-    pushed = _push_columns(renderer.dispersion_operator, w, flat)  # (n_basis, ncw)
-    fisher = flat @ pushed.T
-    return 0.5 * (fisher + fisher.T)
-
-
-@eqx.filter_jit
-def _push_columns(h, w, flat):
-    """Each row of ``flat`` through ``H^T W H``, compiled once per shape."""
-    normal = _equilibrated_normal(h, w, jnp.ones(flat.shape[1], dtype=flat.dtype))
-    return jax.lax.map(normal, flat)
-
-
-def _basis_model(renderer, science, nuisance, weights):
-    """Retain the product form so detector memory stays independent of basis size."""
-    cols = jnp.asarray(science)
-    if nuisance is not None:
-        cols = jnp.concatenate((cols, jnp.asarray(nuisance)), axis=0)
-    return Quadratic.from_information(_basis_fisher(renderer, cols, weights))
-
-
-def marginal_covariance(
-    renderer, science, nuisance=None, weights=None, nuisance_cov=None
-):
-    """Covariance of the science amplitudes with the nuisance block marginalized.
-
-    The honest measurement covariance when the scene is parameterized rather
-    than extracted spaxel by spaxel. With a science basis ``S`` and a nuisance
-    basis ``N`` (both in channel space), the joint Fisher matrix of the
-    detector likelihood is ``F = [S N]^T H^T W H [S N]``, and marginalizing the
-    nuisance leaves the Schur complement
-
-    ``Cov = (F_ss - F_sn (F_nn + Sigma_nu^-1)^-1 F_ns)^-1``.
-
-    This is what :func:`spectrum_covariance` cannot express. ``R_spec =
-    (H^T W H)^-1`` is the covariance *conditional on a known residual speckle
-    field*; pass a speckle mode basis here and the field's uncertainty enters
-    the science error bars by construction. The two limits bracket it: with
-    ``nuisance=None`` this returns the conditional covariance (speckle known
-    exactly), and :func:`unmodeled_covariance` returns the covariance of an
-    estimator that ignores the nuisance entirely. Conditional <= marginal <=
-    unmodeled always, since ``F_nn - F_ns F_ss^-1 F_sn`` is positive
-    semidefinite.
-
-    Precision: the basis Fisher matrix squares the conditioning of ``H``.
-    This operation requires x64 and a float64 dispersion operator.
-
-    Args:
-        renderer: An ``IFSRenderer`` holding the dispersion operator.
-        science: Channel-space science basis ``(n_science, n_channels, n_bands)``,
-            for example from :func:`amplitude_basis`.
-        nuisance: Channel-space nuisance basis ``(n_nuisance, n_channels,
-            n_bands)``, for example ``jax.vmap(spatial_sample, in_axes=(0, None))``
-            over a speckle mode cube stack. ``None`` (default) returns the
-            conditional covariance.
-        weights: Per-detector-pixel inverse noise variance ``1 / N`` (default
-            uniform), as for :func:`extract_spectra`.
-        nuisance_cov: Prior covariance of the nuisance coefficients: a full
-            ``(n_nuisance, n_nuisance)`` matrix, a 1-D per-mode variance (the
-            generator PSD), or ``None`` for an improper flat prior, which needs
-            a nonsingular ``F_nn``.
-
-    Returns:
-        Covariance of shape ``(n_science, n_science)``.
-
-    Raises:
-        PrecisionError: x64 is unavailable or the dispersion operator is narrow.
-    """
-    require_float64("marginal_covariance", renderer.ir.det_vals)
-    model = _basis_model(renderer, science, nuisance, weights)
-    if nuisance is None:
-        return model.covariance()
-    n = science.shape[0]
-    if nuisance_cov is not None:
-        precision = _prior_precision(nuisance_cov, model.g.size - n, model.g.dtype)
-        model = Quadratic.from_information(model.H.at[n:, n:].add(precision))
-    return model.marginalize(tuple(range(n))).covariance()
-
-
-def unmodeled_covariance(renderer, science, nuisance, weights=None, nuisance_cov=None):
-    """Covariance of a science estimator that ignores the nuisance block.
-
-    The practiced pipeline: fit (or extract) the science amplitudes as if the
-    residual speckle field were absent, then live with the fact that it is not.
-    The estimator is unbiased only in the mean over the nuisance prior, and its
-    covariance picks up a nuisance-projection term,
-
-    ``Cov = C + S Sigma_nu S^T``,  ``C = F_ss^-1``,  ``S = C F_sn``,
-
-    which is non-diagonal, correlated across wavelength, and therefore not
-    recoverable by inflating per-wavelength error bars. The ratio of this to
-    :func:`marginal_covariance` is what a joint fit buys; the ratio of this to
-    the conditional covariance (``nuisance=None``) is how much a pipeline
-    quoting ``R_spec`` underquotes its own error.
-
-    Args:
-        renderer: An ``IFSRenderer`` holding the dispersion operator.
-        science: Channel-space science basis ``(n_science, n_channels, n_bands)``.
-        nuisance: Channel-space nuisance basis ``(n_nuisance, n_channels,
-            n_bands)``.
-        weights: Per-detector-pixel inverse noise variance (default uniform).
-        nuisance_cov: Prior covariance of the nuisance coefficients (matrix or
-            1-D per-mode variance). Required: the inflation is unbounded under
-            a flat prior.
-
-    Returns:
-        Covariance of shape ``(n_science, n_science)``.
-
-    Raises:
-        PrecisionError: x64 is unavailable or the dispersion operator is narrow.
-    """
-    require_float64("unmodeled_covariance", renderer.ir.det_vals)
-    model = _basis_model(renderer, science, nuisance, weights)
-    n = science.shape[0]
-    prior_cov = _prior_covariance(nuisance_cov, model.g.dtype)
-    conditional = model.condition(tuple(range(n))).covariance()
-    sens = conditional @ model.H[:n, n:]
-    return conditional + sens @ prior_cov @ sens.T

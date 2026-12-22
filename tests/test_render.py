@@ -16,7 +16,6 @@ from optixstuff.disperser import LensletDisperser
 from optixstuff.grids import Image, Measure
 
 from coronachrome.build import build_ir
-from coronachrome.extract import amplitude_basis
 from coronachrome.render import IFSRenderer, spatial_sample
 
 
@@ -52,7 +51,6 @@ def _precision_renderer():
     "entry",
     [
         "spatial_sample",
-        "amplitude_basis",
         "dispersion_operator",
         "forward_spmv",
         "forward_streaming",
@@ -70,8 +68,6 @@ def test_render_precision_closure(_precision_renderer, entry):
     def evaluate(renderer, cube):
         if entry == "spatial_sample":
             return spatial_sample(cube, renderer.ir)
-        if entry == "amplitude_basis":
-            return amplitude_basis(cube, renderer.ir)
         if entry == "dispersion_operator":
             spectra = spatial_sample(cube, renderer.ir)
             return IFSRenderer(renderer.ir).dispersion_operator @ spectra.ravel()

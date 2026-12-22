@@ -495,16 +495,13 @@ def test_lstsq_second_call_compiles_nothing():
 
 
 def test_covariance_second_call_compiles_nothing():
-    """Fails if the covariance or the basis Fisher compiles again at one shape."""
-    from coronachrome.extract import marginal_covariance
+    """Fails if the covariance compiles again at one shape."""
 
     def call(seed):
         r, _ = make_renderer()
         rng = np.random.default_rng(seed)
         n_det = r.ir.det_shape[0] * r.ir.det_shape[1]
         weights = jnp.asarray(rng.uniform(0.5, 2.0, n_det))
-        spectrum_covariance(r, weights=weights, channels=jnp.array([0, 1]))
-        basis = jnp.asarray(rng.uniform(0.5, 2.0, (3, r.ir.n_channels, r.ir.n_bands)))
-        return marginal_covariance(r, basis, weights=weights)
+        return spectrum_covariance(r, weights=weights, channels=jnp.array([0, 1]))
 
     assert _warm_and_count(call) == 0

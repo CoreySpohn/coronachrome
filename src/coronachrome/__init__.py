@@ -2,12 +2,9 @@
 
 from coronachrome.build import build_ir
 from coronachrome.extract import (
-    amplitude_basis,
     detector_statistics,
     extract_spectra,
-    marginal_covariance,
     spectrum_covariance,
-    unmodeled_covariance,
 )
 from coronachrome.grids import LensletLayout
 from coronachrome.ir import SpatialChannelIR
@@ -29,12 +26,10 @@ __all__ = [
     "LensletLayout",
     "LensletSpectrograph",
     "SpatialChannelIR",
-    "amplitude_basis",
     "analytic_psflet_pack",
     "build_ir",
     "detector_statistics",
     "extract_spectra",
-    "marginal_covariance",
     "measure_spectrum",
     "n_nyquist_channels",
     "observe",
@@ -42,5 +37,4 @@ __all__ = [
     "spectral_grid",
     "spectrum_covariance",
     "template_weights",
-    "unmodeled_covariance",
 ]

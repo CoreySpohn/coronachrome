@@ -1,8 +1,7 @@
 """Pin of the extracted cubes and covariances for the extraction fixtures.
 
-The stored arrays are the CPU output of ``extract_spectra``, ``spectrum_covariance``,
-``marginal_covariance`` and ``unmodeled_covariance`` on the fixtures of
-``test_extract.py`` and ``test_marginal.py``. Every entry
+The stored arrays are the CPU output of ``extract_spectra`` and
+``spectrum_covariance`` on the fixtures of ``test_extract.py``. Every entry
 is held to a number of roundings of its own peak magnitude, set at ``_BOUND``
 with its basis. Set CORONACHROME_REGEN_GOLDEN=1 and run this file to
 rewrite the entries after an intended numerical change.
@@ -15,16 +14,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from conftest import focal_image, make_renderer
+from conftest import make_renderer
 from hwoutils.testing import PeakUlps, stored_reference
-from test_marginal import RENDERER, _blob, _nuisance_basis
 
 from coronachrome.extract import (
-    amplitude_basis,
     extract_spectra,
-    marginal_covariance,
     spectrum_covariance,
-    unmodeled_covariance,
 )
 
 GOLDEN = Path(__file__).parent / "data" / "extract_reference.npz"
@@ -35,22 +30,8 @@ GOLDEN = Path(__file__).parent / "data" / "extract_reference.npz"
 # oversampled case is measured against the previous solver, from which the
 # restructured solver was stored): at most 1.63 roundings for the original cases,
 # 12.4 for the oversampled case, and zero with the current sibling heads.
-# On Linux, the four marginal keys, whose peaks are 1e13 to 1e14 because the nuisance
-# block is nearly singular, carry the round-off of that conditioning: the worst
-# (``marginal_flat``) was 39.9 roundings on one runner build and 65.7 on the
-# next, with no change on the Mac, so the Linux maximum is taken as 65.7 and
-# four times it, 264, bounds those keys. The other float64 keys stay at 64: the
-# runner reported no failure for them, and none of their Linux maxima is
-# recorded separately.
+# The Linux runner reported no failure at 64, and its maxima are not recorded.
 _BOUND = PeakUlps(64)
-_MARGINAL_BOUND = PeakUlps(264)  # tol: algorithm, 4x the Linux maximum of marginal_flat
-
-
-def _bound(key):
-    """Roundings allowed for a key: the marginal family is looser than the rest."""
-    if key.startswith(("marginal", "unmodeled")):
-        return _MARGINAL_BOUND
-    return _BOUND
 
 
 def _removed_column(renderer):
@@ -113,42 +94,11 @@ def _covariance_case(removed=False, weighted=False):
     return run
 
 
-def _marginal_case(kind):
-    def run():
-        r, n_bands = make_renderer(**RENDERER)
-        template = _blob(r.ir.fp_shape, n_bands, (7.0, 9.0))
-        science = amplitude_basis(focal_image(template, r.ir.fp_grid), r.ir)
-        nuisance = _nuisance_basis(r, n_bands)
-        prior = jnp.diag(jnp.linspace(4.0, 1.0, nuisance.shape[0]))
-        weights = _weights(r, 8)
-        if kind == "conditional":
-            return np.asarray(marginal_covariance(r, science))
-        if kind == "marginal":
-            return np.asarray(
-                marginal_covariance(
-                    r, science, nuisance, weights=weights, nuisance_cov=prior
-                )
-            )
-        if kind == "flat":
-            return np.asarray(marginal_covariance(r, science, nuisance))
-        return np.asarray(
-            unmodeled_covariance(
-                r, science, nuisance, weights=weights, nuisance_cov=prior
-            )
-        )
-
-    return run
-
-
 CASES = {
     "lstsq_oversampled": _oversampled_case(),
     "covariance_plain": _covariance_case(),
     "covariance_weighted": _covariance_case(weighted=True),
     "covariance_removed": _covariance_case(removed=True, weighted=True),
-    "marginal_conditional": _marginal_case("conditional"),
-    "marginal_proper": _marginal_case("marginal"),
-    "marginal_flat": _marginal_case("flat"),
-    "unmodeled": _marginal_case("unmodeled"),
     "lstsq_plain": _lstsq_case(),
     "lstsq_weighted": _lstsq_case(weighted=True),
     "lstsq_damped": _lstsq_case(damping=1e-2),
@@ -185,4 +135,4 @@ def test_extraction_matches_stored(precision):
     if jax.default_backend() != "cpu":
         pytest.skip("the stored arrays are CPU output")
     values = compute()
-    stored_reference(GOLDEN, precision, values, _bound, "CORONACHROME_REGEN_GOLDEN")
+    stored_reference(GOLDEN, precision, values, _BOUND, "CORONACHROME_REGEN_GOLDEN")
