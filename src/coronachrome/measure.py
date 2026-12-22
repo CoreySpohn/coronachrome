@@ -54,6 +54,8 @@ def measure_spectrum(
 
                 (nodes[:, None] >= edges[:-1]) & (nodes[:, None] < edges[1:])
 
+            Take the edges from the breaks in ``rule.pieces``. A channel that got more
+            nodes than its neighbors is wider than its edges say.
         nodes_nm: The nodes in nm, shape (Q,).
         windows_s: Start and stop of the light in seconds from the epoch of the scene.
         parents: Identities of the exposures.
