@@ -14,6 +14,8 @@ from coronachrome.extract import (
 )
 from coronachrome.grids import LensletLayout
 from coronachrome.ir import SpatialChannelIR
+from coronachrome.lenslets import LensletSpectrograph
+from coronachrome.measure import measure_spectrum
 from coronachrome.observation import observe
 from coronachrome.render import IFSRenderer, spatial_sample
 from coronachrome.spectral import (
@@ -28,6 +30,7 @@ from coronachrome.templates import (
 __all__ = [
     "IFSRenderer",
     "LensletLayout",
+    "LensletSpectrograph",
     "SpatialChannelIR",
     "amplitude_basis",
     "analytic_psflet_pack",
@@ -37,6 +40,7 @@ __all__ = [
     "extraction_weights",
     "marginal_covariance",
     "matched_filter",
+    "measure_spectrum",
     "n_nyquist_channels",
     "observe",
     "spatial_sample",

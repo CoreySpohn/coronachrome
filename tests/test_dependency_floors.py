@@ -15,8 +15,9 @@ FLOORS = {
     "hwoutils": Version("4.0.0"),
     "optixstuff": Version("8.0.0"),
     "physicaloptix": Version("5.0.0"),
+    "priorities": Version("0.3.0"),
 }
-RUNTIME = {"hwoutils", "optixstuff"}
+RUNTIME = {"hwoutils", "optixstuff", "priorities"}
 
 
 def _requirements():
