@@ -30,6 +30,7 @@ import math
 import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
+from hwoutils.kernels import kaiser_sinc
 from hwoutils.leaves import as_float_leaf, is_concrete, require_range
 from hwoutils.numerics import same
 from hwoutils.precision import require_float64
@@ -49,20 +50,13 @@ _CYCLES = 0.25
 """Highest frequency in the light, in cycles per sample. The light of a lenslet is then
 right to 2e-4 of the brightest one for a point behind a round pupil or a ring, and to
 5e-4 of the mean for a fringe at this frequency."""
+_SHAPE = math.pi * _TAPS / 2 * (1 - 2 * _CYCLES)
+"""Shape of the window under which they are read."""
 _REACH = 5.0
 """Half the width of the window of a spot, in standard deviations."""
 _GAP = 1.2
 """Largest gap between nodes in standard deviations of the spot. A flat spectrum is then
 smooth to 1e-3 of its height, and a line of any width is right to 4e-3."""
-
-
-def _read_weight(t):
-    """Return the weight of a sample ``t`` samples away: a sinc in a Kaiser window."""
-    beta = math.pi * _TAPS / 2 * (1 - 2 * _CYCLES)
-    left = 1 - (2 * t / _TAPS) ** 2
-    inside = left > 0
-    window = jnp.i0(beta * jnp.sqrt(jnp.where(inside, left, 1.0))) / np.i0(beta)
-    return jnp.where(inside, jnp.sinc(t) * window, 0.0)
 
 
 class LensletSpectrograph(AbstractCamera):
@@ -248,7 +242,7 @@ class LensletSpectrograph(AbstractCamera):
             first = jnp.ceil(center - (diagonal + _TAPS) / 2).astype(jnp.int32)
             at = first[:, None] + wide
             away = center[:, None, None] + self.samples * inner[:, None] - at[:, None]
-            return at, _read_weight(away)
+            return at, kaiser_sinc(away, _TAPS // 2, _SHAPE)
 
         x, y = self._lenslets()
         columns, along = read(cells.center_x + self.samples * x, inner[0])
