@@ -84,6 +84,12 @@ def make_renderer(
     return IFSRenderer(ir), n_bands
 
 
+def spectra_of(renderer, cube):
+    """The integrals of a lenslet cube by lenslet and band, in the order of the IR."""
+    ir = renderer.ir
+    return cube.data.reshape(ir.n_bands, -1)[:, ir.lenslet_indices].T
+
+
 def sky_grid(shape, step=0.1, **kwargs):
     """Geometrically centred focal-plane PixelGrid in arcsec."""
     from optixstuff.grids import PixelGrid

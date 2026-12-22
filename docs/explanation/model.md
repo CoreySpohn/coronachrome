@@ -90,7 +90,6 @@ the single values array `ir.det_vals`, and runs
 the forward model as one matvec, $y = H\,z$. Here $z$ has shape
 `(n_channels, n_bands)` and $y$ is the detector image. Public detector and extracted cube outputs are
 Images; extracted data are `(n_bands, y, x)` on the lenslet sky grid.
-`renderer.channel_spectra(cube)` exposes the `(n_channels, n_bands)` coefficients.
 
 `forward_spmv` is the single `BCOO` matrix-vector product.
 

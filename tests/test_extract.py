@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from conftest import bands_at, make_renderer, sky_grid
+from conftest import bands_at, make_renderer, sky_grid, spectra_of
 from hwoutils.numerics import COARSEST
 from hwoutils.precision import PrecisionError
 from hwoutils.testbudget.compiles import compile_count, install
@@ -40,11 +40,12 @@ def test_lstsq_recovers_injected_spectra():
     r, n_bands = make_renderer()
     z_true = jax.random.uniform(jax.random.PRNGKey(0), (r.ir.n_channels, n_bands))
     detector = (r.dispersion_operator @ z_true.reshape(-1)).reshape(r.ir.det_shape)
-    z_hat = r.channel_spectra(
+    z_hat = spectra_of(
+        r,
         extract_spectra(
             r,
             r.detector_image(detector, "e"),
-        )
+        ),
     )
     assert z_hat.shape == (r.ir.n_channels, n_bands)
     assert jnp.allclose(z_hat, z_true, atol=1e-4)
@@ -56,8 +57,8 @@ def test_weighted_lstsq_recovers_spectra():
     z_true = jax.random.uniform(jax.random.PRNGKey(2), (r.ir.n_channels, n_bands))
     detector = (r.dispersion_operator @ z_true.reshape(-1)).reshape(r.ir.det_shape)
     weights = 1.0 / jnp.clip(detector.reshape(-1), 1e-3, None)
-    z_hat = r.channel_spectra(
-        extract_spectra(r, r.detector_image(detector, "e"), weights=weights)
+    z_hat = spectra_of(
+        r, extract_spectra(r, r.detector_image(detector, "e"), weights=weights)
     )
     assert jnp.allclose(z_hat, z_true, atol=1e-3)
 
@@ -69,11 +70,12 @@ def test_lstsq_is_differentiable():
 
     def loss(d):
         return jnp.sum(
-            r.channel_spectra(
+            spectra_of(
+                r,
                 extract_spectra(
                     r,
                     r.detector_image(d, "e"),
-                )
+                ),
             )
             ** 2
         )
@@ -99,8 +101,8 @@ def test_lstsq_robust_to_operator_scale():
     z_true = jax.random.uniform(jax.random.PRNGKey(7), (rs.ir.n_channels, n_bands))
     detector = (rs.dispersion_operator @ z_true.reshape(-1)).reshape(rs.ir.det_shape)
     # Data is ~s here, so converge on the relative tolerance only (atol=0).
-    z_hat = rs.channel_spectra(
-        extract_spectra(rs, rs.detector_image(detector, "e"), rtol=1e-8, atol=0.0)
+    z_hat = spectra_of(
+        rs, extract_spectra(rs, rs.detector_image(detector, "e"), rtol=1e-8, atol=0.0)
     )
     assert bool(jnp.all(jnp.isfinite(z_hat)))
     assert jnp.allclose(z_hat, z_true, atol=1e-6)
@@ -127,8 +129,8 @@ def test_lstsq_damping_matches_dense_tikhonov():
     zp = np.linalg.solve(dmat + damping * np.eye(ncw), rhs)
     z_ref = (d * zp).reshape(r.ir.n_channels, n_bands)
 
-    z_hat = r.channel_spectra(
-        extract_spectra(r, r.detector_image(detector, "e"), damping=damping)
+    z_hat = spectra_of(
+        r, extract_spectra(r, r.detector_image(detector, "e"), damping=damping)
     )
     assert jnp.allclose(z_hat, z_ref, rtol=1e-4, atol=1e-6)
 
@@ -138,11 +140,9 @@ def test_lstsq_damping_shrinks_solution():
     r, n_bands = make_renderer()
     z_true = jax.random.uniform(jax.random.PRNGKey(6), (r.ir.n_channels, n_bands))
     detector = (r.dispersion_operator @ z_true.reshape(-1)).reshape(r.ir.det_shape)
-    z0 = r.channel_spectra(
-        extract_spectra(r, r.detector_image(detector, "e"), damping=0.0)
-    )
-    z1 = r.channel_spectra(
-        extract_spectra(r, r.detector_image(detector, "e"), damping=1e-1)
+    z0 = spectra_of(r, extract_spectra(r, r.detector_image(detector, "e"), damping=0.0))
+    z1 = spectra_of(
+        r, extract_spectra(r, r.detector_image(detector, "e"), damping=1e-1)
     )
     assert float(jnp.linalg.norm(z1)) < float(jnp.linalg.norm(z0))
     assert jnp.allclose(z0, z_true, atol=1e-4)  # undamped still recovers truth
@@ -164,11 +164,12 @@ def test_lstsq_recovers_sharp_dip_spaxel():
     spec = jnp.ones(n_bands).at[11].set(0.05)  # deep dip at wavelength index 11
     z_true = jnp.ones((r.ir.n_channels, n_bands)).at[ch].set(spec)
     detector = (r.dispersion_operator @ z_true.reshape(-1)).reshape(r.ir.det_shape)
-    z_hat = r.channel_spectra(
+    z_hat = spectra_of(
+        r,
         extract_spectra(
             r,
             r.detector_image(detector, "e"),
-        )
+        ),
     )
     assert jnp.allclose(z_hat[ch], spec, atol=1e-3)
     assert float(z_hat[ch][11]) < 0.2

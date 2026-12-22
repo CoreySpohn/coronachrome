@@ -8,7 +8,13 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from conftest import bands_at, focal_image, sky_grid, square_rectangle_area
+from conftest import (
+    bands_at,
+    focal_image,
+    sky_grid,
+    spectra_of,
+    square_rectangle_area,
+)
 from hwoutils.leaves import canonical
 from hwoutils.testing import assert_precision_closed, precision_pair, ulps
 from optixstuff.disperser import LensletDisperser
@@ -383,17 +389,15 @@ def test_band_cube_round_trip():
     spectra = spatial_sample(cube, ir)
     packed = renderer.channel_cube(spectra, cube.quantity)
     assert packed.leading_axes == ("band",)
-    np.testing.assert_array_equal(renderer.channel_spectra(packed), spectra)
+    np.testing.assert_array_equal(spectra_of(renderer, packed), spectra)
 
 
-@pytest.mark.parametrize("lenslet_grid", [False, True])
-def test_monochromatic_axis_refused(lenslet_grid):
-    """Both focal and lenslet cubes distinguish band flux from spectral samples."""
-    renderer, ir, _, count = _renderer(n=1, n_bands=2, fp=(4, 4))
-    grid = ir.lenslet_grid if lenslet_grid else ir.fp_grid
+def test_monochromatic_axis_refused():
+    """A focal cube distinguishes band flux from spectral samples."""
+    _, ir, _, count = _renderer(n=1, n_bands=2, fp=(4, 4))
     cube = Image(
-        jnp.ones((count, *grid.shape)),
-        grid,
+        jnp.ones((count, *ir.fp_grid.shape)),
+        ir.fp_grid,
         ("wavelength",),
         Measure.integral(),
         "e/s",
@@ -402,7 +406,4 @@ def test_monochromatic_axis_refused(lenslet_grid):
     with pytest.raises(
         ValueError, match=r"wavelength bands.*monochromatic wavelengths"
     ):
-        if lenslet_grid:
-            renderer.channel_spectra(cube)
-        else:
-            spatial_sample(cube, ir)
+        spatial_sample(cube, ir)

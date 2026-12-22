@@ -113,23 +113,6 @@ class IFSRenderer(eqx.Module):
             "nearest",
         )
 
-    def channel_spectra(self, cube: Image):
-        """Unpack a lenslet cube into (lenslet, band) integrals.
-
-        Args:
-            cube: Band-integrated Image on the lenslet grid.
-
-        Returns:
-            Flux array of shape (n_channels, n_bands) in IR channel order.
-
-        Raises:
-            ValueError: The grid, measure, band axis name, or band count is invalid.
-        """
-        if cube.grid != self.ir.lenslet_grid or cube.measure != Measure.integral():
-            raise ValueError("expected an integral Image on the lenslet grid")
-        _check_band_axis(cube, self.ir)
-        return cube.data.reshape(self.ir.n_bands, -1)[:, self.ir.lenslet_indices].T
-
     def _detector_data(self, detector):
         if (
             detector.grid != self.ir.detector_grid
