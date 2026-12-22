@@ -22,7 +22,7 @@ from optixstuff.spectral import Quadrature, same_wavelength
 from coronachrome.dispersion import lenslet_centroids
 from coronachrome.grids import LensletLayout, rotate
 from coronachrome.ir import SpatialChannelIR
-from coronachrome.psflet import _SMEAR_SUBSAMPLES, psflet_weights
+from coronachrome.psflet import psflet_weights
 from coronachrome.templates import (
     _template_weights,
     _wavelength_blend,
@@ -452,9 +452,7 @@ def _profiles(disperser, geometry, placement, dtype):
         field_idx = geometry.field_idx
 
         def profile(dx_w, dy_w, blend):
-            return _template_weights(
-                pack, dx_w, dy_w, field_idx, 0.0, _SMEAR_SUBSAMPLES, blend
-            )
+            return _template_weights(pack, dx_w, dy_w, field_idx, blend)
     else:
         profile_args = canonical(
             geometry.nodes / float(disperser.psflet_ref_nm), precision=dtype
@@ -463,7 +461,7 @@ def _profiles(disperser, geometry, placement, dtype):
 
         def profile(dx_w, dy_w, scale):
             scaled = params.at[0].multiply(scale)
-            return psflet_weights(dx_w, dy_w, disperser.psflet_kind, scaled, 0.0)
+            return psflet_weights(dx_w, dy_w, disperser.psflet_kind, scaled)
 
     nc, nw, nq, npix = placement.dx.shape
     return jax.vmap(profile, in_axes=(1, 1, 0), out_axes=1)(

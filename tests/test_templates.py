@@ -54,9 +54,9 @@ def test_template_weights_precision_closure(n_waves, host_wavelength):
     """Allow 40 rounding units for a conditioned uniform template grid.
 
     The wavelength knots and query are exactly representable. Allow eight
-    units for wavelength interpolation, eight for the shift and offset grid
-    coordinates, 16 for the four bilinear products and their sum, and eight
-    for the five-sample smear reduction. The scale is the peak sampled weight.
+    units for wavelength interpolation, eight for the offset grid coordinates
+    and 24 for the four bilinear products and their sum. The scale is the peak
+    sampled weight.
     """
     pack = analytic_psflet_pack(
         "gaussian",
@@ -71,7 +71,7 @@ def test_template_weights_precision_closure(n_waves, host_wavelength):
 
     def evaluate(pack, dx, dy, wave):
         wave = 660.0 if host_wavelength else wave
-        return template_weights(pack, dx, dy, wave, jnp.zeros(1, dtype=jnp.int32), 0.25)
+        return template_weights(pack, dx, dy, wave, jnp.zeros(1, dtype=jnp.int32))
 
     args = (pack, dx, dy, jnp.array(660.0))
     assert_precision_closed(evaluate, *canonical(args, precision="float32"))
@@ -82,7 +82,7 @@ def test_close_template_wavelengths_use_local_differences():
     """Constant zero and one planes give the blend fraction at every pixel.
 
     The decimal wavelengths span 0.001 nm and the query is 0.000338 nm above
-    the first knot. Allow 16 units for the blend, bilinear taps and smear.
+    the first knot. Allow 16 units for the blend and the bilinear taps.
     """
     pack = PsfletPack(
         jnp.broadcast_to(jnp.array([0.0, 1.0])[None, :, None, None], (1, 2, 2, 2)),
@@ -95,7 +95,7 @@ def test_close_template_wavelengths_use_local_differences():
     field = jnp.zeros(1, dtype=jnp.int32)
 
     def evaluate(pack, dx):
-        return template_weights(pack, dx, dx, 650.000338, field, 0.125)
+        return template_weights(pack, dx, dx, 650.000338, field)
 
     args = (pack, dx)
     narrow = canonical(args, precision="float32")
@@ -129,7 +129,7 @@ def test_traced_template_query_preserves_local_spacing(wave_dtype):
     field = jnp.zeros(1, dtype=jnp.int32)
 
     def evaluate(wave):
-        return template_weights(pack, dx, dx, wave, field, 0.0, n_sub=1)
+        return template_weights(pack, dx, dx, wave, field)
 
     expected = (float(wave) - lo) / (hi - lo)
     bound = float(ulps(8, wave.dtype.type(1)))
@@ -151,7 +151,7 @@ def test_template_numpy_offsets_match_jit():
     dx = np.zeros((1, 1), dtype=np.float32)
 
     def evaluate(dx):
-        return template_weights(pack, dx, dx, 650.0, jnp.zeros(1, dtype=jnp.int32), 0.0)
+        return template_weights(pack, dx, dx, 650.0, jnp.zeros(1, dtype=jnp.int32))
 
     for evaluate_fn in (evaluate, jax.jit(evaluate)):
         result = evaluate_fn(dx)
@@ -318,9 +318,9 @@ def test_template_weights_interpolate_between_planes():
     dx = dx.reshape(1, -1)
     dy = dy.reshape(1, -1)
     fi = jnp.zeros((1,), dtype=jnp.int32)
-    w600 = template_weights(pack, dx, dy, 600.0, fi, 0.0)
-    w800 = template_weights(pack, dx, dy, 800.0, fi, 0.0)
-    w700 = template_weights(pack, dx, dy, 700.0, fi, 0.0)
+    w600 = template_weights(pack, dx, dy, 600.0, fi)
+    w800 = template_weights(pack, dx, dy, 800.0, fi)
+    w700 = template_weights(pack, dx, dy, 700.0, fi)
     assert jnp.allclose(w700, 0.5 * (w600 + w800), rtol=1e-10)
 
 

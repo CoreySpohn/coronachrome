@@ -22,12 +22,7 @@ from hwoutils.leaves import canonical
 from hwoutils.precision import like
 from optixstuff.psflet_pack import TEMPLATE_ORIGIN, PsfletPack
 
-from coronachrome.psflet import (
-    _SMEAR_SUBSAMPLES,
-    _smear_shifts,
-    gaussian_psflet,
-    moffat_psflet,
-)
+from coronachrome.psflet import gaussian_psflet, moffat_psflet
 
 
 def analytic_psflet_pack(
@@ -201,15 +196,11 @@ def check_template_origin(pack):
         )
 
 
-def template_weights(
-    pack, dx, dy, wavelength_nm, field_idx, smear_px, n_sub=_SMEAR_SUBSAMPLES
-):
-    """Template-mode PSFlet footprint weights with LSF smear along x.
+def template_weights(pack, dx, dy, wavelength_nm, field_idx):
+    """Template-mode PSFlet footprint weights at one wavelength.
 
     The template plane is blended in wavelength, then bilinear-sampled at the
-    footprint offsets, averaged over ``n_sub`` centroid shifts spanning the
-    wavelength bin's spectral-pixel extent -- the same smear model as the
-    analytic :func:`coronachrome.psflet.psflet_weights`.
+    footprint offsets.
 
     Args:
         pack: A :class:`PsfletPack`.
@@ -217,28 +208,18 @@ def template_weights(
         dy: ``(n_channels, n_psf)`` spatial-axis offsets from the centroid [px].
         wavelength_nm: Scalar wavelength.
         field_idx: ``(n_channels,)`` field-anchor index per channel.
-        smear_px: Spectral extent of the wavelength bin [px].
-        n_sub: Number of sub-samples used to integrate across the bin.
 
     Returns:
         Weights with the same shape as ``dx``.
     """
     check_template_origin(pack)
-    dtype = jnp.result_type(
-        dx, dy, wavelength_nm, pack.templates, pack.offsets, smear_px, 1.0
-    )
+    dtype = jnp.result_type(dx, dy, wavelength_nm, pack.templates, pack.offsets, 1.0)
     blend = _wavelength_blend(pack.wavelengths_nm.values, wavelength_nm, dtype)
-    return _template_weights(pack, dx, dy, field_idx, smear_px, n_sub, blend)
+    return _template_weights(pack, dx, dy, field_idx, blend)
 
 
-def _template_weights(pack, dx, dy, field_idx, smear_px, n_sub, blend):
+def _template_weights(pack, dx, dy, field_idx, blend):
     i, frac = blend
     dx, dy = (jnp.asarray(x, dtype=frac.dtype) for x in (dx, dy))
     offsets = jnp.asarray(pack.offsets, dtype=frac.dtype)
-    templates = _blend_planes(pack, i, frac)
-    shifts = _smear_shifts(smear_px, n_sub, dx)
-
-    def one(shift):
-        return _bilinear(templates, field_idx, dx - shift, dy, offsets)
-
-    return jnp.mean(jax.vmap(one)(shifts), axis=0)
+    return _bilinear(_blend_planes(pack, i, frac), field_idx, dx, dy, offsets)

@@ -89,7 +89,7 @@ where the physics differs.
 - **PSFlet shape ($\phi_{\ell w}$).** CRISPY reads data-driven, spatially varying
   high-resolution templates from FITS (Zemax spot diagrams, so the PSFlet carries
   field-dependent aberrations). coronachrome uses an analytic Gaussian or Moffat
-  PSFlet with a line-spread-function smear, the same shape at every field point. This
+  PSFlet, the same shape at every field point. This
   changes the columns of $H$, not the structure of the model. Reading FITS templates
   is planned.
 - **Spatial sampling ($S$).** Both integrate each lenslet's flux over its rotated

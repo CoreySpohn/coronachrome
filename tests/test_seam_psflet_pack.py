@@ -145,4 +145,4 @@ def test_template_weights_refuse_legacy_template(pack_fields):
     object.__setattr__(pack, "template_origin", "origin")
     zeros = jnp.zeros((1, 1))
     with pytest.raises(ValueError, match=r"origin.*regenerate"):
-        template_weights(pack, zeros, zeros, LAM_REF, jnp.zeros(1, dtype=int), 0.0)
+        template_weights(pack, zeros, zeros, LAM_REF, jnp.zeros(1, dtype=int))

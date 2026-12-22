@@ -1,4 +1,4 @@
-"""Tests for analytic PSFlet profiles and LSF smearing."""
+"""Tests for analytic PSFlet profiles."""
 
 import jax
 import jax.numpy as jnp
@@ -11,15 +11,14 @@ from coronachrome.psflet import gaussian_psflet, moffat_psflet, psflet_weights
 
 
 @pytest.mark.parametrize(
-    "profile", ["gaussian", "moffat", "smeared_gaussian", "smeared_moffat"]
+    "profile", ["gaussian", "moffat", "weights_gaussian", "weights_moffat"]
 )
 def test_psflet_precision_closure(profile):
     """Allow 64 rounding units at the peak weight for the fixture offsets.
 
-    The four offsets are within one pixel of the centroid. Allow eight units
-    for the smear ramp and offset, 32 for two erf differences and their product
-    or the Moffat radius, division, power and midpoint grid, and 24 for the
-    pairwise reductions of 25 midpoint values and five smeared profiles.
+    The four offsets are within one pixel of the centroid. Allow 32 units for two
+    erf differences and their product or the Moffat radius, division, power and
+    midpoint grid, and 32 for the reduction of 25 midpoint values.
     """
     dx = jnp.array([-0.75, -0.25, 0.125, 0.5])
     dy = jnp.array([0.5, 0.125, -0.25, -0.75])
@@ -30,15 +29,15 @@ def test_psflet_precision_closure(profile):
             return gaussian_psflet(dx, dy, params[0])
         if profile == "moffat":
             return moffat_psflet(dx, dy, *params)
-        return psflet_weights(dx, dy, profile.removeprefix("smeared_"), params, 0.25)
+        return psflet_weights(dx, dy, profile.removeprefix("weights_"), params)
 
     args = (dx, dy, params)
     assert_precision_closed(evaluate, *canonical(args, precision="float32"))
     precision_pair(evaluate, args, bound=float(ulps(64, np.float32(1))))
 
 
-@pytest.mark.parametrize("smeared", [False, True])
-def test_moffat_numpy_offsets_match_jit(smeared):
+@pytest.mark.parametrize("integrated", [False, True])
+def test_moffat_numpy_offsets_match_jit(integrated):
     """The center pixel has unit point weight and a symmetric integrated weight.
 
     The single midpoint gives one at the origin. For the integrated case,
@@ -48,12 +47,12 @@ def test_moffat_numpy_offsets_match_jit(smeared):
     params = [np.ones(1, dtype=np.float32), 1.0]
 
     def evaluate(dx):
-        if smeared:
-            return psflet_weights(dx, dx, "moffat", params, 0.0)
+        if integrated:
+            return psflet_weights(dx, dx, "moffat", params)
         return moffat_psflet(dx, dx, 1.0, 1.0, n_quad=1)
 
     axis = np.arange(-2, 3) / 5
-    expected = np.mean(1 / (1 + axis[:, None] ** 2 + axis**2)) if smeared else 1.0
+    expected = np.mean(1 / (1 + axis[:, None] ** 2 + axis**2)) if integrated else 1.0
     for evaluate_fn in (evaluate, jax.jit(evaluate)):
         actual = evaluate_fn(offsets)
         assert actual.dtype == np.float32
@@ -146,16 +145,5 @@ def test_psflet_weights_shape_matches_footprint():
     off = jnp.arange(-3, 4)
     dy, dx = jnp.meshgrid(off, off, indexing="ij")
     dy, dx = dy.reshape(-1).astype(float), dx.reshape(-1).astype(float)
-    w = psflet_weights(dx, dy, "gaussian", jnp.array([0.7]), smear_px=0.0)
+    w = psflet_weights(dx, dy, "gaussian", jnp.array([0.7]))
     assert w.shape == dx.shape
-
-
-def test_lsf_smear_widens_along_x():
-    """LSF smearing along x lowers the central peak relative to no smear."""
-    off = jnp.arange(-5, 6)
-    dy, dx = jnp.meshgrid(off, off, indexing="ij")
-    dy, dx = dy.reshape(-1).astype(float), dx.reshape(-1).astype(float)
-    narrow = psflet_weights(dx, dy, "gaussian", jnp.array([0.7]), smear_px=0.0)
-    wide = psflet_weights(dx, dy, "gaussian", jnp.array([0.7]), smear_px=6.0)
-    center = jnp.argmin(dx**2 + dy**2)
-    assert wide[center] < narrow[center]

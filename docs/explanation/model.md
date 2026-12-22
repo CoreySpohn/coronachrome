@@ -78,9 +78,8 @@ The descriptor is turned into the IR by three small models:
   WFIRST `distort` law (whose linear case is the default).
 - **PSFlets.** The shape of one lenslet's image at one wavelength. coronachrome uses
   analytic Gaussian or Moffat profiles, or tabulated templates loaded from a
-  [template pack](psflet_templates), broadened along the dispersion direction by a
-  per-wavelength **line-spread-function (LSF) smear**, the blur that comes from
-  integrating a finite wavelength bin into one detector sample.
+  [template pack](psflet_templates). A finite wavelength bin broadens it along the
+  dispersion direction: the shape is averaged over the quadrature nodes of the bin.
 
 ## Forward model
 

@@ -1,13 +1,11 @@
-"""Analytic PSFlet profiles with line-spread-function smearing.
+"""Analytic PSFlet profiles on a detector-pixel footprint.
 
-The PSFlet is evaluated on a detector-pixel footprint as offsets (dx, dy) from
-the spectrum centroid. The LSF is approximated by averaging the profile over
-``n_sub`` centroid positions spanning the bin's spectral-pixel extent along x.
+The offsets (dx, dy) count from the spectrum centroid at one wavelength. The width of
+a wavelength bin enters through the quadrature nodes of ``build_ir``.
 """
 
 import math
 
-import jax
 import jax.numpy as jnp
 from hwoutils.precision import like
 from jax.scipy.special import erf
@@ -62,25 +60,14 @@ def moffat_psflet(dx, dy, alpha_px, beta, n_quad=5):
     return prof.mean(axis=-1)
 
 
-# Centroid shifts averaged across a wavelength bin's spectral-pixel extent.
-_SMEAR_SUBSAMPLES = 5
-
-
-def _smear_shifts(smear_px, n_sub, ref):
-    half = 0.5 * like(smear_px, ref)
-    return jnp.linspace(-half, half, n_sub)
-
-
-def psflet_weights(dx, dy, kind, params, smear_px, n_sub=_SMEAR_SUBSAMPLES):
-    """PSFlet footprint weights with LSF smear along the spectral (x) axis.
+def psflet_weights(dx, dy, kind, params):
+    """PSFlet footprint weights at one wavelength.
 
     Args:
         dx: footprint pixel offsets along the spectral axis from the centroid [px].
         dy: footprint pixel offsets along the spatial axis from the centroid [px].
         kind: "gaussian" or "moffat" (static string).
         params: profile parameters ([sigma] or [alpha, beta]).
-        smear_px: spectral extent of the wavelength bin [px].
-        n_sub: number of sub-samples used to integrate across the bin.
 
     Returns:
         Weights with the same shape as ``dx``.
@@ -91,12 +78,7 @@ def psflet_weights(dx, dy, kind, params, smear_px, n_sub=_SMEAR_SUBSAMPLES):
     else:
         profile = moffat_psflet
         params = (params[0], params[1])
-    dtype = jnp.result_type(dx, dy, *params, smear_px, 1.0)
+    dtype = jnp.result_type(dx, dy, *params, 1.0)
     dx, dy = (jnp.asarray(x, dtype=dtype) for x in (dx, dy))
     params = tuple(jnp.asarray(value, dtype=dtype) for value in params)
-    shifts = _smear_shifts(smear_px, n_sub, dx)
-
-    def one(shift):
-        return profile(dx - shift, dy, *params)
-
-    return jnp.mean(jax.vmap(one)(shifts), axis=0)
+    return profile(dx, dy, *params)
