@@ -92,9 +92,9 @@ spectra = extract_spectra(renderer, detector)  # Image on the lenslet sky grid
 assert spectra.quantity == "phot/s"
 ```
 
-`LensletLayout` centres every layout geometrically: square centres subtract
-`(n-1)/2`; hex centres also remove the mean row stagger. Focal-plane centres
-come from the input grid; detector centres come from `hwoutils.radial.get_center`.
+`LensletLayout` centres the array geometrically: its centres subtract
+`(n-1)/2`. Focal-plane centres come from the input grid; detector centres come from
+`hwoutils.radial.get_center`.
 
 Each cube plane integrates one `optixstuff.spectral.Band` interval. Its
 reference wavelength is `Band.geometric_center_nm`, distinct from the

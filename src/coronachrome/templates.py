@@ -100,8 +100,8 @@ def analytic_psflet_pack(
 def nearest_field_idx(pack, positions):
     """Index of each lenslet's nearest field anchor, shape ``(n_channels,)``.
 
-    ``positions`` are lenslet-index coordinates (the ``square_grid`` /
-    ``hex_grid`` convention), matching ``PsfletPack.field_xy``.
+    ``positions`` are lenslet-index coordinates (the ``square_grid`` convention),
+    matching ``PsfletPack.field_xy``.
     """
     d2 = ((positions[:, None, :] - pack.field_xy[None, :, :]) ** 2).sum(axis=-1)
     return jnp.argmin(d2, axis=1).astype(jnp.int32)

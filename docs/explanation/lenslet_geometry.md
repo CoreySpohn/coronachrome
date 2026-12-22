@@ -87,8 +87,7 @@ $((n_x - 1)/2, (n_y - 1)/2) = (31.5, 31.5)$. The **lenslet-grid origin** is
 where lenslet-index $(0, 0)$ sits, and follows the cube's declared PixelGrid
 centre, here also `(31.5, 31.5)`. The detector trace origin is its geometric
 array centre, `(59.5, 59.5)`. `LensletLayout` subtracts `(n-1)/2` from
-the square lenslet indices. Hex arrays also remove the mean odd-row x stagger.
-Hex outputs use an axial parallelogram PixelGrid with unused pixels zero.
+the lenslet indices.
 
 ```{code-cell} ipython3
 yy, xx = np.mgrid[: fp_shape[0], : fp_shape[1]]
@@ -323,7 +322,5 @@ viz.plot_channel_covariance(
 plt.show()
 ```
 
-Only square lenslet arrays support light collection. `build_ir` refuses hex
-layouts because square apertures at staggered centres overlap. It also refuses a
-band whose trace leaves the footprint at a band edge or integration node. Split
-the band or increase `half` to cover it.
+`build_ir` refuses a band whose trace leaves the footprint at a band edge or
+integration node. Split the band or increase `half` to cover it.

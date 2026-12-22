@@ -221,9 +221,7 @@ def plot_lenslet_cells(
     lenslet-grid origin (a square).
 
     The cells are the ones :func:`coronachrome.build_ir` integrates: squares
-    of side ``fp_px_per_lenslet`` rotated by the lenslet angle. On a
-    ``grid_kind="hex"`` descriptor these squares overlap; they are not hexagonal
-    Voronoi apertures.
+    of side ``fp_px_per_lenslet`` rotated by the lenslet angle.
 
     Args:
         disperser_or_centers: A ``LensletDisperser`` (cell centers and the
@@ -299,7 +297,7 @@ def plot_lenslet_cells(
 
     if isinstance(disperser_or_centers, LensletDisperser):
         disperser = disperser_or_centers
-        layout = layout or LensletLayout(disperser.n_lenslets, disperser.grid_kind)
+        layout = layout or LensletLayout(disperser.n_lenslets)
         target = layout.collection_grids(
             disperser.sky_pitch_arcsec, float(disperser.angle_rad), fp_grid.orientation
         )[0]

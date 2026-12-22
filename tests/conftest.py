@@ -48,9 +48,8 @@ def make_renderer(
     *,
     detector_shape=(64, 64),
     lam_nm=(580.0, 740.0),
-    grid_kind="square",
 ):
-    """Gaussian-PSFlet IFS renderer on a square or hex layout, with its band count.
+    """Gaussian-PSFlet IFS renderer, with its band count.
 
     The wavelengths are spread widely so that adjacent PSFlets are well
     separated on the detector.
@@ -74,7 +73,7 @@ def make_renderer(
         dispersion_coeffs=jnp.array([100.0, 0.0]),
         psflet_params=jnp.array([0.7]),
         psflet_ref_nm=660.0,
-        grid_kind=grid_kind,
+        grid_kind="square",
         n_lenslets=n,
         psflet_kind="gaussian",
         detector_shape=detector_shape,

@@ -83,9 +83,8 @@ class SpatialChannelIR(eqx.Module):
             raise ValueError("lenslet_indices must match n_channels")
         if self.fp_grid.unit != "arcsec" or self.lenslet_grid.unit != "arcsec":
             raise ValueError("focal-plane and lenslet grids must use arcsec")
-        expected = 1 if self.layout.grid_kind == "square" else self.layout.n_lenslets
-        if len(self.collection_grids) != expected:
-            raise ValueError("collection_grids must cover the layout rows")
+        if len(self.collection_grids) != 1:
+            raise ValueError("collection_grids must hold one grid of all lenslets")
         if self.collection_overlap.shape != (
             self.n_channels,
             self.fp_shape[0] * self.fp_shape[1],

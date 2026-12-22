@@ -70,7 +70,7 @@ builder function beside it.
 
 The descriptor is turned into the IR by three small models:
 
-- **Grids.** The lenslet positions, on a square or hexagonal grid.
+- **Grids.** The lenslet positions, on a square grid.
 - **Dispersion.** Where each lenslet's micro-spectrum lands as a function of
   wavelength. A lenslet centroid is rotated by the lenslet angle, scaled, and shifted
   by a wavelength-dependent offset. The offset is a polynomial in

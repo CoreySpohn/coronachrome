@@ -52,17 +52,15 @@ def _build(d=None, **kw):
     )
 
 
-@pytest.mark.parametrize("grid_kind", ["square", "hex"])
 @pytest.mark.parametrize("entry", ["lenslet_positions", "lenslet_cell_centers"])
-def test_lenslet_geometry_precision_closure(grid_kind, entry):
-    """Allow 16 rounding units for stagger, rotation and pixel conversion.
+def test_lenslet_geometry_precision_closure(entry):
+    """Allow 16 rounding units for rotation and pixel conversion.
 
-    The grid is axis-aligned with a 2:1 pitch ratio. The hex stagger adds
-    one square root and a multiply. For the focal centers allow one sine
+    The grid is axis-aligned with a 2:1 pitch ratio. Allow one sine
     and cosine, two products and a sum for rotation, scaling and the grid
     inversion, all at the peak coordinate scale.
     """
-    args = (_disp(2, grid_kind=grid_kind, angle_rad=0.25),)
+    args = (_disp(2, angle_rad=0.25),)
     grid = sky_grid((6, 6))
 
     def evaluate(model):

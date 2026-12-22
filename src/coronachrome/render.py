@@ -46,8 +46,6 @@ def spatial_sample(cube: Image, ir: SpatialChannelIR):
     if cube.grid != ir.fp_grid:
         raise ValueError("cube grid must match the IR focal-plane grid")
     _check_band_axis(cube, ir)
-    if ir.layout.grid_kind == "hex":
-        raise ValueError("hex apertures overlap; rebuild with a square layout")
     flux = integrate_footprints(cube, ir.collection_overlap)
     return flux[:, ir.lenslet_indices].T
 
@@ -88,8 +86,7 @@ class IFSRenderer(eqx.Module):
     def channel_cube(self, spectra, quantity):
         """Pack (lenslet,band) integrals into a sky Image (band,y,x).
 
-        Unoccupied hex axial pixels are zero; lenslet_indices identifies the
-        occupied pixels. Square channel order remains x-major.
+        Channels run along y first; lenslet_indices holds the pixel of each one.
 
         Args:
             spectra: Flux integrals of shape (n_channels, n_bands).

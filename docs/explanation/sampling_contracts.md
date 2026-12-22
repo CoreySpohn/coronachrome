@@ -76,7 +76,5 @@ dispersion, chromatic PSFlet shape and wavecal before the bin integral. The
 operator assumes constant spectral density inside each input band. Increase
 quadrature_order or refine Bands to study numerical convergence.
 
-Only square lenslet arrays support light collection. `build_ir` refuses hex
-layouts because square apertures at staggered centres overlap. It also refuses a
-band whose trace leaves the footprint at a band edge or integration node. Split
-the band or increase `half` to cover it.
+`build_ir` refuses a band whose trace leaves the footprint at a band edge or
+integration node. Split the band or increase `half` to cover it.

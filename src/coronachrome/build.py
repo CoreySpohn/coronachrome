@@ -108,13 +108,15 @@ def lenslet_positions(disperser, *, layout=None):
 
 
 def _layout(disperser, layout):
+    if disperser.grid_kind != "square":
+        raise ValueError(
+            "only a square array of lenslets can be built: take grid_kind='square', "
+            f"got {disperser.grid_kind!r}"
+        )
     if layout is None:
-        layout = LensletLayout(disperser.n_lenslets, disperser.grid_kind)
-    if (layout.n_lenslets, layout.grid_kind) != (
-        disperser.n_lenslets,
-        disperser.grid_kind,
-    ):
-        raise ValueError("layout must match disperser n_lenslets and grid_kind")
+        layout = LensletLayout(disperser.n_lenslets)
+    if layout.n_lenslets != disperser.n_lenslets:
+        raise ValueError("layout must match disperser n_lenslets")
     return layout
 
 
