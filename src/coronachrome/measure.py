@@ -4,6 +4,7 @@ from collections.abc import Mapping
 
 import equinox as eqx
 import jax.numpy as jnp
+from hwoutils.leaves import as_float_leaf
 from hwoutils.precision import require_float64
 from hwoutils.status import is_unknown
 from jaxtyping import Array, ArrayLike
@@ -71,7 +72,7 @@ def measure_spectrum(
         infinity.
     """
     require_float64("measure_spectrum")
-    response, basis = jnp.asarray(response), jnp.asarray(basis, float)
+    response, basis = jnp.asarray(response), as_float_leaf(basis)
     shared = dict(shared or {})
     count, extra = basis.shape[1], len(shared)
     if response.shape != (*law.mean.shape, basis.shape[0]):
@@ -88,7 +89,7 @@ def measure_spectrum(
             law, jnp.asarray(data), jnp.asarray(status), response, columns, model, names
         ),
         nodes_nm=nodes_nm,
-        windows_s=jnp.broadcast_to(jnp.asarray(windows_s, float), (count + extra, 2)),
+        windows_s=jnp.broadcast_to(as_float_leaf(windows_s), (count + extra, 2)),
         parents=parents,
     )
 
