@@ -30,6 +30,7 @@ import math
 import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
+from hwoutils.constants import GAUSSIAN_FWHM_FACTOR
 from hwoutils.kernels import kaiser_sinc
 from hwoutils.leaves import as_float_leaf, is_concrete, require_range
 from hwoutils.numerics import same
@@ -151,7 +152,7 @@ class LensletSpectrograph(AbstractCamera):
             np.maximum(self.pitch_um * abs(x) - length, 0), self.pitch_um * y
         )
         apart[n - 1, n - 1] = np.inf
-        width = math.sqrt(8 * math.log(2)) * self.spot_um * self.band.high_nm
+        width = GAUSSIAN_FWHM_FACTOR * self.spot_um * self.band.high_nm
         width /= self.reference_nm
         if apart.min() < width:
             raise ValueError(
