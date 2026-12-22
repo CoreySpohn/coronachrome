@@ -39,7 +39,7 @@ PIXEL = LENSLETS.pixel_arcsec
 def test_the_spectrograph_keeps_the_contract():
     """Fails if it loses light, or a step or a wavelength lands at a wrong place."""
     source = np.array([0.003, -0.004])
-    um = LENSLETS.arcsec_per_um
+    um = 0.01 / 174
 
     def trace(nm):
         u = math.log(nm / 660)
@@ -115,7 +115,7 @@ def test_the_frame_is_the_sum_of_its_spots():
     pixels = np.asarray(image.data).reshape(90, 8, 70, 8).sum((1, 3))
     fluxes, _ = LENSLETS._collect(light.data, light.status)
     x, y = LENSLETS.spot_centers(690.0)
-    sigma = math.sqrt(2) * SPOT_UM * 690 / 660 * LENSLETS.arcsec_per_um
+    sigma = math.sqrt(2) * SPOT_UM * 690 / 660 * 0.01 / 174
 
     def share(center, at):
         away = at[:, None] - np.asarray(center)

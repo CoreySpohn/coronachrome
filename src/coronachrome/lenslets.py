@@ -167,18 +167,18 @@ class LensletSpectrograph(AbstractCamera):
             )
 
     @property
-    def arcsec_per_um(self) -> float:
+    def _arcsec_per_um(self) -> float:
         """Length in arcsec of a micrometer on the detector."""
         return self.pitch_arcsec / self.pitch_um
 
     @property
     def pixel_arcsec(self) -> float:
         """Side of a pixel in arcsec on the detector, for its hardware."""
-        return self.pixel_um * self.arcsec_per_um
+        return self.pixel_um * self._arcsec_per_um
 
     def _spread_arcsec(self, nm):
         """Return the standard deviation of a spot on the detector."""
-        return self.arcsec_per_um * self.spot_um * nm / self.reference_nm
+        return self._arcsec_per_um * self.spot_um * nm / self.reference_nm
 
     def _lenslets(self) -> tuple[Array, Array]:
         """Return the centers of the lenslets in pitches, shape (L,) each."""
@@ -198,8 +198,8 @@ class LensletSpectrograph(AbstractCamera):
         x, y = self._lenslets()
         along = jnp.polyval(self.dispersion_um, jnp.log(nm / self.reference_nm))
         shift_x, shift_y = self.shift_um
-        x = self.pitch_arcsec * x + self.arcsec_per_um * (shift_x + along)
-        return x, self.pitch_arcsec * y + self.arcsec_per_um * shift_y
+        x = self.pitch_arcsec * x + self._arcsec_per_um * (shift_x + along)
+        return x, self.pitch_arcsec * y + self._arcsec_per_um * shift_y
 
     def cells(self) -> PixelGrid:
         """Return upright samples that hold the array at any angle, and a margin."""
