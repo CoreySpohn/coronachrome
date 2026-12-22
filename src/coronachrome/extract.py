@@ -28,8 +28,7 @@ from coronachrome.render import spatial_sample
 _MIN_COLUMN_NORM = jnp.finfo(COARSEST).tiny ** 0.5
 
 # Relative and absolute tolerance of every conjugate-gradient solve; also the default
-# ``rtol`` and ``atol`` of ``extract_spectra``, ``spectrum_covariance`` and
-# ``spectrum_errorbars``.
+# ``rtol`` and ``atol`` of ``extract_spectra`` and ``spectrum_covariance``.
 _CG_TOL = 1e-6  # tol: algorithm, CG stop: residual norm, relative and absolute bound
 
 
@@ -301,7 +300,7 @@ def spectrum_covariance(
     with ``W = diag(weights)``.
     This is the Gauss-Markov / Cramer-Rao covariance; it captures intra-spectrum
     wavelength correlations from trace cross-talk, and its diagonal gives the
-    per-wavelength error bars (see :func:`spectrum_errorbars`). A column with no
+    squared per-wavelength error bars. A column with no
     support (squared weighted norm below the minimum normal float32 value) has
     infinite variance and zero covariance with the others.
 
@@ -560,23 +559,3 @@ def unmodeled_covariance(renderer, science, nuisance, weights=None, nuisance_cov
     conditional = model.condition(tuple(range(n))).covariance()
     sens = conditional @ model.H[:n, n:]
     return conditional + sens @ prior_cov @ sens.T
-
-
-def spectrum_errorbars(
-    renderer, weights=None, channels=None, rtol=_CG_TOL, atol=_CG_TOL
-):
-    """Per-wavelength 1-sigma error bars of the extracted spectrum.
-
-    ``sqrt`` of the diagonal of :func:`spectrum_covariance`, shape
-    ``(len(channels), n_bands)``. With ``weights = 1 / N`` these scale with
-    wavelength through the detector noise: the shot term of ``N`` is
-    proportional to the dispersed source rate at each wavelength.
-
-    Raises:
-        PrecisionError: x64 is unavailable or the dispersion operator is narrow.
-    """
-    require_float64("spectrum_errorbars", renderer.ir.det_vals)
-    cov = spectrum_covariance(
-        renderer, weights=weights, channels=channels, rtol=rtol, atol=atol
-    )
-    return jnp.sqrt(jnp.diagonal(cov, axis1=-2, axis2=-1))

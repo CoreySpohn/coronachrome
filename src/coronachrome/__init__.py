@@ -8,7 +8,6 @@ from coronachrome.extract import (
     extraction_weights,
     marginal_covariance,
     spectrum_covariance,
-    spectrum_errorbars,
     unmodeled_covariance,
 )
 from coronachrome.grids import LensletLayout
@@ -44,7 +43,6 @@ __all__ = [
     "spatial_sample",
     "spectral_grid",
     "spectrum_covariance",
-    "spectrum_errorbars",
     "template_weights",
     "unmodeled_covariance",
 ]

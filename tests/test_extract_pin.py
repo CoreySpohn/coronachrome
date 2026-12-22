@@ -24,7 +24,6 @@ from coronachrome.extract import (
     extract_spectra,
     marginal_covariance,
     spectrum_covariance,
-    spectrum_errorbars,
     unmodeled_covariance,
 )
 
@@ -103,13 +102,13 @@ def _oversampled_case():
     return run
 
 
-def _covariance_case(removed=False, weighted=False, errorbars=False):
+def _covariance_case(removed=False, weighted=False):
     def run():
         r, _ = make_renderer()
         r = _removed_column(r) if removed else r
         weights = _weights(r, 6) if weighted else None
-        entry = spectrum_errorbars if errorbars else spectrum_covariance
-        return np.asarray(entry(r, weights=weights, channels=jnp.array([0, 3])))
+        channels = jnp.array([0, 3])
+        return np.asarray(spectrum_covariance(r, weights=weights, channels=channels))
 
     return run
 
@@ -146,7 +145,6 @@ CASES = {
     "covariance_plain": _covariance_case(),
     "covariance_weighted": _covariance_case(weighted=True),
     "covariance_removed": _covariance_case(removed=True, weighted=True),
-    "errorbars": _covariance_case(weighted=True, errorbars=True),
     "marginal_conditional": _marginal_case("conditional"),
     "marginal_proper": _marginal_case("marginal"),
     "marginal_flat": _marginal_case("flat"),

@@ -117,8 +117,8 @@ detector. coronachrome provides an estimate and its uncertainty:
   rescaling of the columns equilibrates the normal operator to a unit diagonal so the
   solve stays well scaled. An optional Tikhonov `damping` regularizes near-degenerate
   cases (see precision below).
-- **Covariance and error bars** ({func}`~coronachrome.spectrum_covariance`,
-  {func}`~coronachrome.spectrum_errorbars`). The uncertainty on the least-squares
+- **Covariance and error bars** ({func}`~coronachrome.spectrum_covariance`).
+  The uncertainty on the least-squares
   spectrum is the Gauss-Markov covariance $(H^\top W H)^{-1}$. coronachrome returns it
   per spaxel as an `n_bands` by `n_bands` block, whose diagonal is the per-wavelength
   one-sigma error bar. These error bars scale with wavelength through the detector

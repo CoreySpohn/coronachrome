@@ -25,7 +25,6 @@ from coronachrome.extract import (
     extract_spectra,
     extraction_weights,
     spectrum_covariance,
-    spectrum_errorbars,
 )
 from coronachrome.render import IFSRenderer
 
@@ -207,8 +206,7 @@ def test_spectrum_covariance_many_channels_matches_dense():
         assert np.allclose(cov[i], ref, rtol=1e-3, atol=1e-8)
 
 
-@pytest.mark.parametrize("entry", [spectrum_covariance, spectrum_errorbars])
-def test_extraction_uncertainty_refuses_float32(entry):
+def test_extraction_uncertainty_refuses_float32():
     """A float32 dispersion operator is refused even when x64 is enabled."""
     renderer, _ = make_renderer(n=1, n_bands=1)
     renderer = IFSRenderer(
@@ -216,29 +214,8 @@ def test_extraction_uncertainty_refuses_float32(entry):
             lambda ir: ir.det_vals, renderer.ir, renderer.ir.det_vals.astype(COARSEST)
         )
     )
-    with pytest.raises(PrecisionError, match=rf"{entry.__name__}.*canonical"):
-        entry(renderer, channels=[0])
-
-
-def test_spectrum_errorbars_is_sqrt_diag():
-    """Error bars equal sqrt of the covariance block diagonal."""
-    r, _n_bands = make_renderer()
-    chans = jnp.array([r.ir.n_channels // 2])
-    cov = spectrum_covariance(r, channels=chans, rtol=1e-11, atol=1e-11)
-    err = spectrum_errorbars(r, channels=chans)
-    assert jnp.allclose(err, jnp.sqrt(jnp.diagonal(cov, axis1=-2, axis2=-1)))
-
-
-def test_errorbars_scale_as_sqrt_noise():
-    """Doubling the per-pixel noise variance scales error bars by sqrt(2)."""
-    r, _n_bands = make_renderer()
-    n_det = r.ir.det_shape[0] * r.ir.det_shape[1]
-    chans = jnp.array([r.ir.n_channels // 2])
-    err_n1 = spectrum_errorbars(r, weights=None, channels=chans)  # N = 1
-    err_n2 = spectrum_errorbars(
-        r, weights=jnp.full(n_det, 0.5), channels=chans
-    )  # 1/N = 0.5 -> N = 2
-    assert jnp.allclose(err_n2 / err_n1, jnp.sqrt(2.0), rtol=1e-3)
+    with pytest.raises(PrecisionError, match=r"spectrum_covariance.*canonical"):
+        spectrum_covariance(renderer, channels=[0])
 
 
 def test_covariance_montecarlo_coverage():

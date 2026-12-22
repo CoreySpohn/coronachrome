@@ -152,9 +152,8 @@ the size of the basis, which is tens to hundreds of columns.
 
 Forming the Fisher matrix squares the condition number of the weighted
 detector basis. {func}`~coronachrome.marginal_covariance`,
-{func}`~coronachrome.unmodeled_covariance`,
-{func}`~coronachrome.spectrum_covariance` and
-{func}`~coronachrome.spectrum_errorbars` require x64 and a float64 dispersion
+{func}`~coronachrome.unmodeled_covariance` and
+{func}`~coronachrome.spectrum_covariance` require x64 and a float64 dispersion
 operator. Call `hwoutils.precision.enable_x64()` before constructing the
 renderer and its inputs, as in the example above. In an x64-enabled process
 you can also supply an existing float64 renderer. These APIs raise
