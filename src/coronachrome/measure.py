@@ -56,7 +56,13 @@ def measure_spectrum(
     still holds the right likelihood. One channel per two pixels is a good choice.
 
     **The noise must not come from these data.** Take the law at the charge of a model:
-    a variance read from the frame itself favors the pixels that came out low.
+    a variance read from the frame itself favors the pixels that came out low. A source
+    much brighter than in the law gets errors that are too small: put the spectrum that
+    was found into the sky, and measure once more.
+
+    **The source is taken as constant** over the exposures of one call. Measure epochs
+    apart and join them by ``Spectrum.add``. Give a fit the joined spectrum in one
+    term: two terms would not know what they share.
 
     Args:
         law: The law of the frames. Its mean and noise come from a model of everything
