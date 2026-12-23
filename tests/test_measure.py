@@ -97,7 +97,7 @@ def source_of(bench, response, words=0, held=None, levels=None, parent="one"):
     held = zero if held is None else held
     image = image_of(response, words)
     return SourceResponse(
-        image, rule, (0.0, 60.0), parent, zero + 1, held, levels or {}
+        image, rule, (0.0, 60.0), parent, "a", zero + 1, held, levels or {}
     )
 
 
@@ -132,6 +132,7 @@ def test_the_factor_is_the_likelihood_of_the_frame(bench):
     data[27, 33] = np.nan
     status = np.where(keep, 0, REJECTED)[None]
     other = np.linspace(200, 400, 9)
+    design = (response @ basis)[keep]
     noise = np.asarray(law_of(bench).noise.variance)[0]
     covariance = np.diag(noise[keep]) + 0.04 * np.outer(pattern[keep], pattern[keep])
     miss = (data - pattern - response @ basis @ other)[keep]
@@ -140,10 +141,13 @@ def test_the_factor_is_the_likelihood_of_the_frame(bench):
     for held, model in ((0.0, None), (1.0, flux)):
         spectrum = measure(bench, law_of(bench, held), data[None], status, mean=model)
         factor = only(spectrum).factor
+        left = (data - pattern)[keep] - design @ factor.gaussian().mean
+        chi2 = left @ np.linalg.solve(covariance, left)
+        np.testing.assert_allclose(only(spectrum).misfit, chi2, rtol=1e-9)
+        assert only(spectrum).pixels == keep.sum()
         misfit = factor.rows @ (other - factor.point) - factor.rhs
         found = factor.constant - misfit @ misfit / 2
         np.testing.assert_allclose(found, due, rtol=1e-10)
-    design = (response @ basis)[keep]
     weights = np.linalg.solve(covariance, design)
     due = np.linalg.solve(weights.T @ design, weights.T @ response[keep])
     responses = only(spectrum)._responses
@@ -241,6 +245,19 @@ def test_what_the_data_do_not_hold(bench):
     law = replace(law, status=law.status.at[0, 28, 35].set(PIXEL_UNKNOWN))
     refused = only(measure(bench, law, data)).factor
     assert refused.constant == -np.inf and np.all(np.isfinite(refused.rows))
+    with pytest.raises(ValueError, match="not finite"):
+        measure(bench, law, data).as_arrays(np.linspace(600, 720, 1201))
+    # Levels 2e-7 and 5e-8 apart are one level, and NaN stays NaN.
+    known = replace(law_of(bench), belief=Gaussian(("background",), [0.0], [[0.0]]))
+    for delta in (2e-7, 5e-8):
+        uneven = pattern * (1 + delta * (np.indices(SHAPE)[1] % 2))
+        levels = {"a.disk": pattern, "a.local_sky": uneven}
+        factor = only(measure(bench, known, data, levels=levels)).factor
+        assert factor.flat()[-2:].all()
+    bad = np.array(pattern)
+    bad[28, 35] = np.nan
+    spoilt = only(measure(bench, known, data, levels={"a.disk": bad})).factor
+    assert np.isnan(spoilt.rows).all() and np.isnan(spoilt.rhs).all()
     # A pixel that one node of the response does not know is no pixel at all.
     words = np.zeros((rule.nodes_nm.size, *SHAPE), np.int32)
     words[3, 28, 35] = PIXEL_UNKNOWN
@@ -279,6 +296,10 @@ def test_each_exposure_has_its_own_response(bench):
         sources = [source_of(bench, responses[i], parent=str(i)) for i in at]
         given = dict(name="a", edges_nm=edges)
         fitted = measure_spectrum(law, data, law.status, sources, **given)
+        if len(at) == 2:
+            strangers = [sources[0], replace(sources[1], target="b")]
+            with pytest.raises(ValueError, match="one instrument and target"):
+                measure_spectrum(law, data, law.status, strangers, **given)
         if len(at) == 1:
             for wrong in ([], sources * 2):
                 with pytest.raises(ValueError, match="one per exposure"):
@@ -301,15 +322,37 @@ def test_a_level_is_an_unknown_unless_it_is_held(bench):
     data = (1.1 * pattern + response @ flux)[None]
     whole = law_of(bench)
     known = replace(whole, belief=Gaussian(("background",), [0.0], [[0.0]]))
-    inside = only(measure(bench, whole, data)).factor
     levels = {"a.disk": pattern}
+    with pytest.raises(ValueError, match="integrates over"):
+        measure(bench, whole, data, levels=levels)
+    inside = only(measure(bench, whole, data, levels=levels, held=["a.disk"])).factor
     spectrum = measure(bench, known, data, levels=levels)
     kept = only(spectrum).factor
     assert spectrum.levels == ("a.disk",) and inside.names == kept.names[:-1]
     held = measure(bench, known, data, levels=levels, held=["a.disk"])
     assert held.levels == () and only(held).factor.names == inside.names
+    with pytest.raises(ValueError, match="held in one measurement"):
+        other = source_of(bench, bench[1], levels=levels, parent="two")
+        given = dict(name="b", edges_nm=bench[3])
+        held.add(
+            measure_spectrum(
+                known, data, np.zeros((1, *SHAPE), np.int32), [other], **given
+            )
+        )
     other = only(measure(bench, known, data, shared={"a.disk": pattern[None]})).factor
     np.testing.assert_array_equal(other.rows, kept.rows)
+    # The misfit says whether the frames fit: dust of another shape does not.
+    noise = np.asarray(known.noise.variance)[0]
+    fits = pattern + response @ flux
+    fits += np.sqrt(noise) * np.random.default_rng(0).normal(size=SHAPE)
+    other = 0.5 * pattern * np.sin(np.indices(SHAPE)[1] / 3)
+    misfits = [
+        only(measure(bench, known, frame[None], levels=levels)).misfit
+        for frame in (fits, fits + other)
+    ]
+    count = pattern.size
+    assert abs(misfits[0] - (count - 10)) < 5 * math.sqrt(2 * count)
+    assert misfits[1] > 1.5 * count
     # A level that adds nothing has nothing to say and is no unknown.
     dark = {**levels, "a.local_sky": 0 * pattern}
     assert measure(bench, known, data, levels=dark).levels == ("a.disk",)

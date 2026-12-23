@@ -55,7 +55,8 @@ the covariance of a `priorities.SetLaw`. Whatever that law integrates over, a
 drift of the wavefront, a star image that several rolls share or a calibration,
 is in the errors, correlations between the channels included. A background that
 must stay a coordinate of the result, because other data know it too, goes in
-through `shared`.
+through `shared`. Nothing that is measured may also be integrated over by
+the law: the call refuses it, so that it does not count twice.
 
 The response of each exposure comes from the maker of the frames, such as
 `source_response` of `coronagraphoto`, with the wavelength rule, the time of the
