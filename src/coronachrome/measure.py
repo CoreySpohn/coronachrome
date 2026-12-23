@@ -15,6 +15,13 @@ from priorities import Factor, SetLaw
 
 __all__ = ["measure_spectrum"]
 
+_SAME = 0.01  # tol: physical, share of a level that the spread of a law leaves out
+"""A level that the law's own unknowns reproduce to this share is one of them."""
+
+_OPEN = 1e-12  # tol: algorithm, information as a share of the largest, after scaling
+"""A direction below it has an error a million times that of the best one, and a value
+that is mostly rounding."""
+
 
 def measure_spectrum(
     law: SetLaw,
@@ -53,8 +60,9 @@ def measure_spectrum(
 
     Args:
         law: The law of the frames. Its mean and noise come from a model of everything
-            in them, with the sky that the response was made from. The levels that are
-            measured here may be shared values of it or not.
+            in them, with the sky that the response was made from. A level that is
+            measured here must not be a shared value of it with a spread: hold that
+            one, and the law's prior is used, or take it out of the law.
         data: Recorded frames, shape (E, ny, nx).
         status: Their status words, same shape.
         response: One per exposure, in the order of the law, as ``source_response`` of
@@ -65,7 +73,9 @@ def measure_spectrum(
         edges_nm: Edges of the channels in nm, increasing, shape (C + 1,), inside the
             band. None takes the pieces of the wavelength rule.
         held: Levels that are known exactly, by their names in the response, such as
-            ``"b.local_sky"``. They stay at the value of the sky.
+            ``"b.local_sky"``. They stay at the value of the sky, or, where the law
+            shares one with a spread, the law integrates it out. Two measurements
+            that hold a level share nothing of it.
         shared: What one unit of another unknown adds to the frames, shape (E, ny, nx)
             each. It stays a coordinate of the result, without a prior, and **counts
             from the value that the mean of the law holds**: 0.1 for a background that
@@ -91,6 +101,7 @@ def measure_spectrum(
         one.rule.pieces != rule.pieces
         or not np.array_equal(one.rule.nodes_nm, rule.nodes_nm)
         or list(one.levels) != list(response[0].levels)
+        or one.target != response[0].target
         for one in response
     ):
         raise ValueError(
@@ -99,11 +110,15 @@ def measure_spectrum(
     levels = list(response[0].levels)
     if unknown := sorted(set(held) - set(levels)):
         raise ValueError(f"no level {unknown}, only {levels}")
-    free = [
-        level
-        for level in levels
-        if level not in held and any(jnp.any(one.levels[level]) for one in response)
-    ]
+    words = jnp.stack([jnp.bitwise_or.reduce(one.image.status, 0) for one in response])
+    data, words = jnp.asarray(data), jnp.asarray(status) | words
+    good = ~(is_unknown(words) | is_unknown(law.status))
+    stacks = {
+        name: jnp.stack([one.levels[name] for one in response]) for name in levels
+    }
+    # A level that no good pixel holds has nothing to say.
+    lit = [name for name in levels if jnp.any(jnp.where(good, stacks[name], 0.0))]
+    free = [level for level in lit if level not in held]
     if twice := sorted(set(free) & set(shared)):
         raise ValueError(f"{twice} is a level of the response already")
     if edges_nm is None:
@@ -112,17 +127,16 @@ def measure_spectrum(
         edges = np.asarray(edges_nm, float)
     basis = _channels(rule, edges)
 
-    words = jnp.stack([jnp.bitwise_or.reduce(one.image.status, 0) for one in response])
     images = jnp.stack([one.image.data for one in response])
     columns = jnp.tensordot(images, basis, (1, 0))
-    more = [jnp.stack([one.levels[level] for one in response]) for level in free]
+    more = [stacks[level] for level in free]
     more += [jnp.asarray(image) for image in shared.values()]
+    _refuse_integrated(law, good, dict(zip((*free, *shared), more, strict=True)))
     if more:
         columns = jnp.concatenate([columns, jnp.stack(more, axis=-1)], axis=-1)
     count = edges.size - 1
     names = (*(f"{name}.flux[{i}]" for i in range(count)), *free, *shared)
     held_flux = jnp.stack([one.held for one in response])
-    data, words = jnp.asarray(data), jnp.asarray(status) | words
     factor, responses = _fit(law, data, words, images, columns, held_flux, names)
     one = Measurement(
         name,
@@ -133,8 +147,37 @@ def measure_spectrum(
         jnp.stack([each.window_s for each in response]),
         tuple(each.parent for each in response),
         jnp.mean(jnp.stack([each.star for each in response]), axis=0),
+        held=tuple(level for level in lit if level in held),
     )
     return Spectrum((one,))
+
+
+def _refuse_integrated(law, good, unknowns) -> None:
+    """Refuse an unknown that the law integrates over already, as it would count twice.
+
+    It is one if the images that the spread of the law's belief adds to the frames
+    reproduce it, whatever the law calls them.
+    """
+    at = jnp.asarray(law.reads, jnp.int32)
+    spread = jnp.einsum("eyxk,ekm->eyxm", law.response, law.belief.root[at])
+    spread = jnp.where(good[..., None], spread, 0.0).reshape(good.size, -1)
+    if not spread.shape[1]:
+        return
+    peak = jnp.max(jnp.abs(spread), axis=0)
+    basis, size, _ = linalg.svd(
+        spread / jnp.where(peak > 0, peak, 1.0), full_matrices=False
+    )
+    rounding = 10 * max(spread.shape) * jnp.finfo(size.dtype).eps
+    basis = jnp.where(size > rounding * size[0], basis, 0.0)
+    for name, image in unknowns.items():
+        column = jnp.where(good, image, 0.0).ravel()
+        left = column - basis @ (basis.T @ column)
+        if jnp.linalg.norm(left) < _SAME * jnp.linalg.norm(column):
+            raise ValueError(
+                f"the law integrates over what {name!r} adds already, as a shared "
+                "value with a spread: hold it (or leave it out of shared), and the "
+                "law's prior is used, or take it out of the law, and it is measured"
+            )
 
 
 def _channels(rule, edges) -> Array:
@@ -168,11 +211,11 @@ def _fit(law, data, status, response, columns, held, names) -> tuple[Factor, Arr
     weighed = scored.solve(columns)
     information = jnp.einsum("eyxi,eyxj->ij", weighed, columns)
     # Scaled to a unit diagonal, so that channels of any brightness are treated alike.
-    size = jnp.sqrt(jnp.diagonal(information))
+    size = jnp.sqrt(jnp.maximum(jnp.diagonal(information), 0.0))
     scale = jnp.where(size > 0, 1 / jnp.where(size > 0, size, 1.0), 0.0)
     values, vectors = linalg.eigh(scale[:, None] * information * scale)
     # What no pixel tells apart stays open, and the factor says so.
-    seen = values > len(names) * jnp.finfo(values.dtype).eps * values[-1]
+    seen = ~(values <= _OPEN * values[-1])  # a NaN stays in, and comes out as NaN
     root = jnp.sqrt(jnp.where(seen, values, 1.0))
     solve = jnp.where(seen, vectors, 0.0).T / root[:, None] * scale
     miss = jnp.where(good, data - law.center, 0.0)
