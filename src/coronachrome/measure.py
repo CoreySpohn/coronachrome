@@ -137,7 +137,9 @@ def measure_spectrum(
     count = edges.size - 1
     names = (*(f"{name}.flux[{i}]" for i in range(count)), *free, *shared)
     held_flux = jnp.stack([one.held for one in response])
-    factor, responses = _fit(law, data, words, images, columns, held_flux, names)
+    factor, responses, misfit = _fit(
+        law, data, words, images, columns, held_flux, names
+    )
     one = Measurement(
         name,
         factor,
@@ -148,6 +150,8 @@ def measure_spectrum(
         tuple(each.parent for each in response),
         jnp.mean(jnp.stack([each.star for each in response]), axis=0),
         held=tuple(level for level in lit if level in held),
+        misfit=misfit,
+        pixels=jnp.sum(good),
     )
     return Spectrum((one,))
 
@@ -202,8 +206,8 @@ def _box(low, high):
 
 
 @eqx.filter_jit
-def _fit(law, data, status, response, columns, held, names) -> tuple[Factor, Array]:
-    """Return the factor of the columns, and what a spectrum outside them does to it."""
+def _fit(law, data, status, response, columns, held, names):
+    """Return the factor of the columns, what a spectrum does to it, and the misfit."""
     good = ~(is_unknown(status) | is_unknown(law.status))
     columns = jnp.where(good[..., None], columns, 0.0)
     response = jnp.where(good[:, None], response, 0.0)
@@ -229,7 +233,9 @@ def _fit(law, data, status, response, columns, held, names) -> tuple[Factor, Arr
     # The part of it that no coordinate holds leaves the mean again, or the constant
     # would depend on the guess. It moves nothing else: no column sees it.
     rest = mean - columns @ point
-    solved = scored.solve(rest[..., None])[..., 0]
+    solved, pull = jnp.moveaxis(scored.solve(jnp.stack([rest, miss], -1)), -1, 0)
     change = -jnp.sum(solved * miss) - jnp.sum(solved * rest) / 2
     constant = scored.log_prob + change + rhs @ rhs / 2
-    return Factor(names, point, rows, rhs, constant), responses
+    # The weighted square of the frames less all that the columns hold of them.
+    misfit = jnp.sum(pull * miss) + jnp.sum(solved * (2 * miss + rest)) - rhs @ rhs
+    return Factor(names, point, rows, rhs, constant), responses, misfit
