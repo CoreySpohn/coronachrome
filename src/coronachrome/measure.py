@@ -4,6 +4,7 @@ import itertools
 from collections.abc import Mapping, Sequence
 
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils import linalg
@@ -117,13 +118,12 @@ def measure_spectrum(
     if unknown := sorted(set(held) - set(levels)):
         raise ValueError(f"no level {unknown}, only {levels}")
     words = jnp.stack([jnp.bitwise_or.reduce(one.image.status, 0) for one in response])
-    data, words = jnp.asarray(data), jnp.asarray(status) | words
-    good = ~(is_unknown(words) | is_unknown(law.status))
-    stacks = {
-        name: jnp.stack([one.levels[name] for one in response]) for name in levels
-    }
-    # A level that no good pixel holds has nothing to say.
-    lit = [name for name in levels if jnp.any(jnp.where(good, stacks[name], 0.0))]
+    # The levels and the law are numbers here, also where the frames are traced.
+    with jax.ensure_compile_time_eval():
+        good = ~(is_unknown(words) | is_unknown(law.status))
+        stacks = {n: jnp.stack([one.levels[n] for one in response]) for n in levels}
+        # A level that no good pixel holds has nothing to say.
+        lit = [n for n in levels if jnp.any(jnp.where(good, stacks[n], 0.0))]
     free = [level for level in lit if level not in held]
     if twice := sorted(set(free) & set(shared)):
         raise ValueError(f"{twice} is a level of the response already")
@@ -137,13 +137,15 @@ def measure_spectrum(
     columns = jnp.tensordot(images, basis, (1, 0))
     more = [stacks[level] for level in free]
     more += [jnp.asarray(image) for image in shared.values()]
-    _refuse_integrated(law, good, dict(zip((*free, *shared), more, strict=True)))
+    with jax.ensure_compile_time_eval():
+        _refuse_integrated(law, good, dict(zip((*free, *shared), more, strict=True)))
     if more:
         columns = jnp.concatenate([columns, jnp.stack(more, axis=-1)], axis=-1)
     count = edges.size - 1
     names = (*(f"{name}.flux[{i}]" for i in range(count)), *free, *shared)
     held_flux = jnp.stack([one.held for one in response])
-    factor, responses, misfit = _fit(
+    data, words = jnp.asarray(data), jnp.asarray(status) | words
+    factor, responses, misfit, pixels = _fit(
         law, data, words, images, columns, held_flux, names
     )
     one = Measurement(
@@ -157,7 +159,7 @@ def measure_spectrum(
         jnp.mean(jnp.stack([each.star for each in response]), axis=0),
         held=tuple(level for level in lit if level in held),
         misfit=misfit,
-        pixels=jnp.sum(good),
+        pixels=pixels,
     )
     return Spectrum((one,))
 
@@ -213,7 +215,10 @@ def _box(low, high):
 
 @eqx.filter_jit
 def _fit(law, data, status, response, columns, held, names):
-    """Return the factor of the columns, what a spectrum does to it, and the misfit."""
+    """Return the factor of the columns and what a spectrum does to it.
+
+    With them come the misfit that the columns leave, and the pixels that counted.
+    """
     good = ~(is_unknown(status) | is_unknown(law.status))
     columns = jnp.where(good[..., None], columns, 0.0)
     response = jnp.where(good[:, None], response, 0.0)
@@ -244,4 +249,4 @@ def _fit(law, data, status, response, columns, held, names):
     constant = scored.log_prob + change + rhs @ rhs / 2
     # The weighted square of the frames less all that the columns hold of them.
     misfit = jnp.sum(pull * miss) + jnp.sum(solved * (2 * miss + rest)) - rhs @ rhs
-    return Factor(names, point, rows, rhs, constant), responses, misfit
+    return Factor(names, point, rows, rhs, constant), responses, misfit, good.sum()
