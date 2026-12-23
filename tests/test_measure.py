@@ -10,8 +10,8 @@ import numpy as np
 import pytest
 from hwoutils.status import PIXEL_UNKNOWN, REJECTED
 from optixstuff.grids import PixelGrid
-from optixstuff.light import BandRule, Image
-from optixstuff.spectral import Band
+from optixstuff.light import BandRule, Image, Passband
+from optixstuff.spectral import Band, Transmission
 from optixstuff.spectrum import SourceResponse, at_nodes
 from priorities import Gaussian, GridNoise, SetLaw
 
@@ -62,7 +62,7 @@ def bench():
 
     edges = np.geomspace(600, 720, 10)
     edges[[0, -1]] = 600, 720
-    basis = np.asarray(_channels(rule, edges))
+    basis = np.asarray(_channels(Passband(rule), edges))
     flux = np.asarray(at_nodes(rule, line(671)))
     row, column = np.indices(SHAPE)
     pattern = 40 + 20 * np.sin(row / 5) * np.cos(column / 7)
@@ -97,7 +97,7 @@ def source_of(bench, response, words=0, held=None, levels=None, parent="one"):
     held = zero if held is None else held
     image = image_of(response, words)
     return SourceResponse(
-        image, rule, (0.0, 60.0), parent, "a", zero + 1, held, levels or {}
+        image, Passband(rule), (0.0, 60.0), parent, "a", zero + 1, held, levels or {}
     )
 
 
@@ -298,8 +298,23 @@ def test_each_exposure_has_its_own_response(bench):
         fitted = measure_spectrum(law, data, law.status, sources, **given)
         if len(at) == 2:
             strangers = [sources[0], replace(sources[1], target="b")]
-            with pytest.raises(ValueError, match="one instrument and target"):
+            with pytest.raises(ValueError, match="one instrument, with one"):
                 measure_spectrum(law, data, law.status, strangers, **given)
+            # A value at a node means another thing behind another filter.
+            knots = np.linspace(600.0, 720.0, 4)
+            for shape, agree in (([1, 2, 1, 1], False), ([0.5] * 4, True)):
+                rule, one = bench[0].owned(), Transmission(knots, np.ones(4))
+                seen = [
+                    replace(source, passband=Passband(rule, curve, knots))
+                    for source, curve in zip(
+                        sources, (one, Transmission(knots, shape)), strict=True
+                    )
+                ]
+                if agree:
+                    measure_spectrum(law, data, law.status, seen, **given)
+                    continue
+                with pytest.raises(ValueError, match="one filter curve"):
+                    measure_spectrum(law, data, law.status, seen, **given)
         if len(at) == 1:
             for wrong in ([], sources * 2):
                 with pytest.raises(ValueError, match="one per exposure"):

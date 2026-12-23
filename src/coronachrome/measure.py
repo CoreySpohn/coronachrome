@@ -8,9 +8,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils import linalg
+from hwoutils.leaves import is_concrete
+from hwoutils.numerics import same
 from hwoutils.precision import require_float64
 from hwoutils.status import is_unknown
 from jaxtyping import Array, ArrayLike
+from optixstuff.light import Passband
 from optixstuff.spectrum import Measurement, SourceResponse, Spectrum, at_nodes
 from priorities import Factor, SetLaw
 
@@ -103,16 +106,16 @@ def measure_spectrum(
             f"response needs {frames} entries, one per exposure, for frames of shape "
             f"{tuple(shape)}"
         )
-    rule = response[0].rule
+    passband = response[0].passband
     if any(
-        one.rule.pieces != rule.pieces
-        or not np.array_equal(one.rule.nodes_nm, rule.nodes_nm)
+        not _agree(one.passband, passband)
         or list(one.levels) != list(response[0].levels)
         or one.target != response[0].target
         for one in response
     ):
         raise ValueError(
-            "one spectrum comes from exposures of one instrument and target"
+            "one spectrum comes from exposures of one instrument, with one filter "
+            "curve, and one target"
         )
     levels = list(response[0].levels)
     if unknown := sorted(set(held) - set(levels)):
@@ -128,10 +131,11 @@ def measure_spectrum(
     if twice := sorted(set(free) & set(shared)):
         raise ValueError(f"{twice} is a level of the response already")
     if edges_nm is None:
+        rule = passband.rule
         edges = np.array([rule.band.low_nm, *(piece[1] for piece in rule.pieces)])
     else:
         edges = np.asarray(edges_nm, float)
-    basis = _channels(rule, edges)
+    basis = _channels(passband, edges)
 
     images = jnp.stack([one.image.data for one in response])
     columns = jnp.tensordot(images, basis, (1, 0))
@@ -151,7 +155,7 @@ def measure_spectrum(
     one = Measurement(
         name,
         factor,
-        rule,
+        passband,
         responses,
         edges,
         jnp.stack([each.window_s for each in response]),
@@ -192,16 +196,33 @@ def _refuse_integrated(law, good, unknowns) -> None:
             )
 
 
-def _channels(rule, edges) -> Array:
+def _agree(one: Passband, other: Passband) -> bool:
+    """Return whether a value at a node means the same behind two passbands."""
+    if (
+        one.rule.pieces != other.rule.pieces
+        or not np.array_equal(one.nodes_nm, other.nodes_nm)
+        or one.breaks_nm != other.breaks_nm
+    ):
+        return False
+    # The scale of the curve is in the images. Numbers that are traced are not compared.
+    at = jnp.asarray(one.breaks_nm.values)
+    curves = [x.curve(at) for x in (one, other) if x.curve is not None]
+    if not is_concrete(curves):
+        return True
+    shapes = [np.asarray(curve) / np.max(curve) for curve in curves]
+    return len(shapes) == 0 or bool(np.all(same(shapes[0], shapes[-1])))
+
+
+def _channels(passband, edges) -> Array:
     """Return the values at the nodes of one unit of flux in each channel, (Q, C)."""
-    low, high = rule.band.low_nm, rule.band.high_nm
+    low, high = passband.rule.band.low_nm, passband.rule.band.high_nm
     if edges.ndim != 1 or edges.size < 2 or not np.all(np.diff(edges) > 0):
         raise ValueError("edges_nm must increase, shape (C + 1,)")
     if edges[0] < low or edges[-1] > high:
         raise ValueError(f"the channels must lie in the band, {low:g} to {high:g} nm")
     return jnp.stack(
         [
-            at_nodes(rule, _box(a, b), np.union1d(edges, [low, high]), degree=0)
+            at_nodes(passband, _box(a, b), np.union1d(edges, [low, high]), degree=0)
             for a, b in itertools.pairwise(edges)
         ],
         axis=1,
