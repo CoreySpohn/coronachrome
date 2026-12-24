@@ -28,7 +28,7 @@ _CYCLES = 0.35
 percent of its amplitude, and detail of a quarter of a cycle to 2e-3."""
 _FINEST_PER_PX = 0.8
 """Finest detail that is taken from pixels, in cycles per pixel. A pixel leaves a
-quarter of it, and nothing of one cycle. A Gaussian two pixels wide holds 3e-4 there."""
+quarter of it, and nothing of one cycle. A Gaussian two pixels wide holds 1e-4 there."""
 _BATCH = 512
 """Spots whose blended templates are in memory at one time."""
 
