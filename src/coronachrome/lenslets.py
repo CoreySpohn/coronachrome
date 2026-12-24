@@ -9,8 +9,8 @@ It is an ideal spectrograph with round spots on a square grid until it is given 
 measured of a real one:
 
 - **Where the spots fall** (``places``): the array is distorted, and spectra are tilted
-  and curved. In the testbed PISCES the corners of the array lie 30 pixels beside a
-  square one.
+  and curved. In the testbed PISCES the spots lie up to 33 pixels beside a square
+  grid.
 - **The shape of the spots** (``spots``): they have spikes from the square lenslets, and
   their focus changes over the detector. Templates for 25 parts of the detector still
   leave 5 percent of the light in the residuals of CHARIS.
