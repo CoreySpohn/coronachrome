@@ -8,7 +8,7 @@ from conftest import bands_at, sky_grid
 from hwoutils.leaves import canonical
 from hwoutils.numerics import sum_roundoff
 from hwoutils.testing import assert_precision_closed, precision_pair, ulps
-from optixstuff import AbstractUniformElement
+from optixstuff import AbstractOpticalElement
 from optixstuff.disperser import LensletDisperser
 from optixstuff.psflet_pack import TEMPLATE_ORIGIN, PsfletPack, save_psflet_pack
 from optixstuff.spectral import Band, merge_tolerance_nm
@@ -172,7 +172,7 @@ def test_build_splits_at_template_and_throughput_breaks():
     twelve operations for interpolation, footprint normalization and weighting.
     """
 
-    class Filter(AbstractUniformElement):
+    class Filter(AbstractOpticalElement):
         def spectral_breaks_nm(self) -> np.ndarray:
             return np.array([650.0])
 
