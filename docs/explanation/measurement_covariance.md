@@ -88,11 +88,13 @@ same light. The measurement is then a line about that sky, and right near it:
 | the true one | 0.4 | 1.00 | 0.97 to 1.02 |
 | without the planet | 0.01 | 0.98 to 1.02 | 1.3 to 1.4 |
 | without the planet | 0.4 | 0.90 to 0.93 | 4.2 to 4.3 |
-| with the planet that was found so | 0.4 | 1.00 | 1.00 to 1.05 |
+| with the spectrum that this gave in the same visit | 0.4 | 0.99 to 1.01 | 1.04 |
 
 The rows are 800 simulated visits of ten hours each in frames of 100 s, with nine channels
-at a resolving power of 140 around 620 nm behind a mirror of 7.2 m, one zodi of dust, and
-an uncertainty of 0.03 in the last column. So put the spectrum that was found into the sky,
+at a resolving power of 140 around 620 nm behind a mirror of 7.2 m and one zodi of dust. The
+last column is uncertain by 0.03. The last row is 14 visits, each with its own spectrum in
+its sky, over all channels and uncertain by 0.06. Its third column is that of the bright
+channels, as in the second and the fourth row. So put the spectrum that was found into the sky,
 and measure once more until it stays. The errors are too small without the planet for any
 detector, because its own photons are missing in the noise.
 
