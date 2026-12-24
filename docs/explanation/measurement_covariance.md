@@ -69,6 +69,33 @@ data expect from a model spectrum, with `spectrum.expected` or
 `spectrum.likelihood`, and compares neither the values of the model at single
 wavelengths nor its band means.
 
+## A detector that counts photons
+
+The planet spreads over some thirty pixels of a spectrograph, so each holds a few hundredths
+of an electron in a frame, and a camera that adds a read noise to every frame drowns it. In
+the case below ten hours of an Earth twin give all nine channels together a signal to noise
+ratio of 0.8 with a read noise of 3 electrons, 7 with 0.3, and 16 where frames are counted.
+But two electrons in one frame count once, so the record of a counting detector bends: the
+brighter a pixel, the less one more electron adds.
+
+Nothing in the call changes. `source_response` gives the slope of the counts at the light of
+the sky that it is made from, and the law of the visit takes its mean and its noise at the
+same light. The measurement is then a line about that sky, and right near it:
+
+| Sky of the law and the response | Brightest pixel, electrons in a frame | Spectrum over truth | Real over quoted error |
+|---|---|---|---|
+| the true one | 0.01 (an Earth twin) | 0.98 to 1.02 | 0.97 to 1.02 |
+| the true one | 0.4 | 1.00 | 0.97 to 1.02 |
+| without the planet | 0.01 | 0.98 to 1.02 | 1.3 to 1.4 |
+| without the planet | 0.4 | 0.90 to 0.93 | 4.2 to 4.3 |
+| with the planet that was found so | 0.4 | 1.00 | 1.00 to 1.05 |
+
+The rows are 800 simulated visits of ten hours each in frames of 100 s, with nine channels
+at a resolving power of 140 around 620 nm behind a mirror of 7.2 m, one zodi of dust, and
+an uncertainty of 0.03 in the last column. So put the spectrum that was found into the sky,
+and measure once more until it stays. The errors are too small without the planet for any
+detector, because its own photons are missing in the noise.
+
 ## Precision
 
 {func}`~coronachrome.measure_spectrum` and

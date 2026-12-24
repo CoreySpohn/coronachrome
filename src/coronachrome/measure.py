@@ -120,9 +120,10 @@ def measure_spectrum(
     levels = list(response[0].levels)
     if unknown := sorted(set(held) - set(levels)):
         raise ValueError(f"no level {unknown}, only {levels}")
-    words = jnp.stack([jnp.bitwise_or.reduce(one.image.status, 0) for one in response])
     # The levels and the law are numbers here, also where the frames are traced.
     with jax.ensure_compile_time_eval():
+        words = [jnp.bitwise_or.reduce(one.image.status, 0) for one in response]
+        words = jnp.stack(words)
         good = ~(is_unknown(words) | is_unknown(law.status))
         stacks = {n: jnp.stack([one.levels[n] for one in response]) for n in levels}
         # A level that no good pixel holds has nothing to say.
