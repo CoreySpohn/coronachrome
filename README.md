@@ -104,9 +104,9 @@ cell/pixel overlap; smooth reconstructions, including band-limited images,
 use that approximation (see the sampling contracts). An input in lambda/D must
 convert its grid through its `Frame` before rendering. Extraction preserves
 the detector quantity, so electron counts produce extracted electron counts.
-Use `detector_statistics` with electron `Rates` and a `FramePlan` for count
-statistics; detector yield belongs in `detector.electrons`
-before wavelength contributions are combined.
+Count statistics come from a `chargedup` detector, given the dispersed rate
+times the exposure time; detector yield is applied to each wavelength before
+the contributions are combined.
 
 ## Documentation
 

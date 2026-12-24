@@ -13,7 +13,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import lineax as lx
-from hwoutils.leaves import is_traced, require_range
+from hwoutils.leaves import require_range
 from hwoutils.numerics import COARSEST
 from hwoutils.precision import require_float64
 from optixstuff.grids import Image
@@ -23,84 +23,6 @@ _MIN_COLUMN_NORM = jnp.finfo(COARSEST).tiny ** 0.5
 # Relative and absolute tolerance of every conjugate-gradient solve; also the default
 # ``rtol`` and ``atol`` of ``extract_spectra`` and ``spectrum_covariance``.
 _CG_TOL = 1e-6  # tol: algorithm, CG stop: residual norm, relative and absolute bound
-
-
-def detector_statistics(renderer, detector, electron_rates, plan):
-    """Detector count mean/variance Images using the shared FramePlan contract.
-
-    Source bands illuminate the same physical pixels. Sum the signal over bands
-    before applying detector noise once per pixel.
-
-    Args:
-        renderer: Renderer defining the detector grid.
-        detector: Detector providing the count mean and variance.
-        electron_rates: Band-integrated per-pixel electron rates with shape
-            (band, detector_y, detector_x). Supply fully supported raw rates
-            with zero status. Bare detector images cannot retain trial flags.
-        plan: FramePlan specifying exposure time and number of reads.
-
-    Returns:
-        Detector Images of the count mean in electrons and variance in
-        electrons squared.
-
-    Raises:
-        ValueError: Rates have the wrong carrier, are spectral, carry aperture
-            weights, or disagree with detector geometry.
-    """
-    from optixstuff.rates import Rates
-    from optixstuff.spectral import Band
-
-    if electron_rates.carrier != "electron":
-        raise ValueError(
-            f"expected electron rates, got carrier {electron_rates.carrier!r}"
-        )
-    if electron_rates.spectral:
-        raise ValueError("spectral electron rates: integrate over the bands first")
-    if electron_rates.n_pix is not None or electron_rates.variance is not None:
-        raise ValueError("n_pix is undefined for per-pixel detector statistics")
-    if electron_rates.frame != "raw":
-        raise ValueError(
-            "detector statistics require raw rates; supply rates before the "
-            "detector frame is applied"
-        )
-    if (
-        electron_rates.supported is not None
-        or electron_rates.static_supported is not None
-    ):
-        raise ValueError(
-            "detector statistics cannot retain support masks; use a fully "
-            "covered detector grid with unmasked rates"
-        )
-    status = electron_rates.status
-    message = "nonzero rate status; resolve the failed trial before extraction"
-    if not is_traced(status) and int(status):
-        raise ValueError(message)
-    shape = electron_rates.total().shape
-    if len(shape) != 3 or shape[1:] != renderer.ir.det_shape:
-        raise ValueError("electron_rates must have shape (band,detector_y,detector_x)")
-    if detector.shape != renderer.ir.det_shape:
-        raise ValueError("detector shape must match the IR")
-    bands = electron_rates.bands
-    passband = (Band(min(b.low_nm for b in bands), max(b.high_nm for b in bands)),)
-
-    collapsed = Rates(
-        passband,
-        electron_rates.carrier,
-        status=status,
-        frame=electron_rates.frame,
-        **{
-            name: jnp.broadcast_to(getattr(electron_rates, name), shape).sum(
-                axis=0, keepdims=True
-            )
-            for name in electron_rates.component_names()
-        },
-    )
-    mean, variance = detector.mean_and_variance(collapsed, plan)
-    if is_traced(status):
-        mean, variance = eqx.error_if((mean, variance), status != 0, message)
-    return renderer.detector_image(mean[0], "e"), renderer.detector_image(
-        variance[0], "e^2"
-    )
 
 
 def _weight_data(renderer, weights):
@@ -302,8 +224,8 @@ def spectrum_covariance(
         renderer: An ``IFSRenderer``.
         weights: Per-detector-pixel inverse noise variance ``1/N`` (default
             uniform). For a true detector-noise covariance whose error bars
-            scale with wavelength, take the inverse of the second image of
-            :func:`detector_statistics` for the total dispersed rate.
+            scale with wavelength, take the inverse of the variance of the
+            recorded frame.
         channels: 1-D array of lenslet channel indices (the spaxels of interest).
         rtol: CG relative tolerance.
         atol: CG absolute tolerance.
