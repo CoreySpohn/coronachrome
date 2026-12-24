@@ -85,7 +85,8 @@ out of the hardware that reads the spots, or it counts twice.
 
 A flat field shows every lenslet the same light, so its cube shows the shares: extract it with
 `share=1` and divide by the mean. In CHARIS the shares vary by 20 percent, and in PISCES by 8
-percent. The shares are one number per lenslet and not one per wavelength, because CHARIS found them
+percent. Average several flat fields: two of PISCES at different wavelengths differ by 6 percent from
+lenslet to lenslet, because the templates and the pixels are not known better. The shares are one number per lenslet and not one per wavelength, because CHARIS found them
 the same at all wavelengths. What the prism and the filter pass at each wavelength belongs to the
 gain of the instrument.
 
@@ -136,7 +137,7 @@ spots = MeasuredSpots.from_pixels(
 
 Read like this, the files of PISCES reproduce one of its own flat fields at 660 nm, with 5,770 spots:
 19 percent of the light is left over, summed as absolute differences over the pixels of the spots. The
-noise of the pixels makes 5 of these. The places agree with the table of centroids that CRISPY keeps to
+noise of the pixels makes 5 of these. Round spots with a standard deviation of 1 pixel leave 34 percent. The places agree with the table of centroids that CRISPY keeps to
 2e-4 pixels in the median and 5e-3 at most.
 
 Four facts are **not** in these files, and a file of an instrument should state them:
