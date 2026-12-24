@@ -183,6 +183,8 @@ def lenslet_response(
     edges = np.asarray(edges_nm, float)
     weights = np.asarray(_channels(passband, edges) * jnp.asarray(gain)[:, None])
     used = np.abs(weights) > _ROUNDING * np.abs(weights).max()
+    if not np.all(used.any(axis=0)):
+        raise ValueError("each channel needs at least one transmitting node")
     n, count = camera.n_lenslets, edges.size - 1
 
     # Where the spots of each channel lie among the recorded pixels, rows first.
@@ -245,18 +247,23 @@ def lenslet_response(
 
 def _apart(first, seen, every, box) -> bool:
     """Return whether the boxes of every so-many-th lenslet keep off each other."""
-    n = seen.shape[0]
-    for dj, di in itertools.product(range(3), range(-2, 3)):
-        dj, di = every * dj, every * di
-        if (dj, di) <= (0, 0) or dj >= n or abs(di) >= n:
-            continue
-        here = np.s_[: n - dj, max(-di, 0) : n - max(di, 0)]
-        there = np.s_[dj:, max(di, 0) : n + min(di, 0)]
-        away = np.abs(first[..., *there] - first[..., *here])
-        clear = (away[:, 0] >= box[0]) | (away[:, 1] >= box[1])
-        if not np.all(clear | ~(seen[here] & seen[there])):
+    rows, cols = np.nonzero(seen)
+    colors = every * (rows % every) + cols % every
+    for channel in first:
+        for _ in _overlaps(channel[:, seen].T, box, colors):
             return False
     return True
+
+
+def _overlaps(starts, window, colors):
+    """Yield equal-color pairs in overlapping rectangles using window-sized bins."""
+    buckets = {}
+    for i, ((y, x), color) in enumerate(zip(starts // window, colors, strict=True)):
+        for dy, dx in itertools.product((-1, 0, 1), repeat=2):
+            for j in buckets.get((y + dy, x + dx, color), ()):
+                if np.all(np.abs(starts[i] - starts[j]) < window):
+                    yield i, j
+        buckets.setdefault((y, x, color), []).append(i)
 
 
 @eqx.filter_jit
@@ -286,7 +293,7 @@ def _boxes(camera, detector, plan, held, light, channels, color, box):
 
 
 def _with_neighbors(response, start):
-    """Find which lenslets share pixels, and how much, from some that speak for all."""
+    """Find which lenslets share pixels, and how much, using all visible pairs."""
     n, entry = response.n_lenslets, np.full((response.n_lenslets,) * 2, -1)
     lenslets = np.asarray(response.lenslets)
     entry.ravel()[lenslets] = np.arange(lenslets.size)
@@ -301,27 +308,14 @@ def _with_neighbors(response, start):
             table[on, k] = entry[to_j[on], to_i[on]]
         return table
 
-    # Every step on which two windows overlap for some pair.
-    steps, far = [], 0
-    while True:
-        far += 1
-        ring = [
-            step
-            for step in itertools.product(range(-far, far + 1), repeat=2)
-            if max(map(abs, step)) == far
-        ]
-        found = []
-        for step, to in zip(ring, entries(ring).T, strict=True):
-            pair = to >= 0
-            away = np.abs(start[to[pair]] - start[pair])
-            if np.any(np.all(away < response.window, axis=1)):
-                found.append(step)
-        steps += found
-        if not found:
-            break
+    offsets = set()
+    for a, b in _overlaps(start, response.window, np.zeros(len(start), int)):
+        dy, dx = int(j[a] - j[b]), int(i[a] - i[b])
+        offsets.update(((dy, dx), (-dy, -dx)))
+    steps = sorted(offsets)
     if not steps:
         return response
-    some = np.unique(np.linspace(0, lenslets.size - 1, 256).astype(int))
+    some = np.arange(lenslets.size)
     near = entries(steps)
     trial = replace(response, near=jnp.asarray(near))
     blocks, _ = _normal(trial, jnp.ones(response.shape), None, jnp.asarray(some))
@@ -330,6 +324,8 @@ def _with_neighbors(response, start):
     there = np.where(near[some, :, None] >= 0, scale[near[some]], 0.0)
     shared = np.abs(blocks[:, 1:]) * scale[some, None, :, None] * there[:, :, None]
     shared = shared.max(axis=(0, 2, 3))
+    index = {step: k for k, step in enumerate(steps)}
+    shared = np.maximum(shared, shared[[index[-dy, -dx] for dy, dx in steps]])
     order = [int(k) for k in np.argsort(-shared) if shared[k] > _SEEN]
     return replace(
         response,
@@ -439,7 +435,7 @@ def extract_cube(
         )
     data, words = jnp.asarray(data), jnp.asarray(status) | law.status[0]
     variance = law.noise.variance[0]
-    good = ~is_unknown(words)
+    good = ~is_unknown(words) & jnp.isfinite(variance) & (variance > 0)
     weights = jnp.where(good, 1 / jnp.where(good, variance, 1.0), 0.0)
     miss = jnp.where(good, data - law.mean[0], 0.0)
     blocks, pulled = _normal(response, weights, miss)
