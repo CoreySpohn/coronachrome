@@ -7,39 +7,21 @@
   <a href="https://github.com/CoreySpohn/coronachrome/blob/main/pyproject.toml"><img src="https://img.shields.io/badge/python-3.12%2B-blue.svg?style=flat-square&logo=python" alt="Python 3.12+"/></a>
 </p>
 
-**coronachrome** is a JAX lenslet integral-field-spectrograph (IFS) forward
-model and spectral extractor for high-contrast imaging, built for the
-Habitable Worlds Observatory (HWO) simulation suite.
+**coronachrome** is a spectrograph with lenslets for coronagraphs, in JAX, built for the simulation
+suite of the Habitable Worlds Observatory (HWO). It makes the frames that such a spectrograph
+takes, and measures the spectra that are in them, with their errors.
 
-Given a band-integrated focal-plane datacube (for example from
-`coronagraphoto`) and a hardware descriptor (an `optixstuff.LensletDisperser`),
-coronachrome compiles the instrument geometry into a single sparse linear
-operator, renders the dispersed IFS detector image of per-lenslet
-micro-spectra, and inverts the same operator to recover per-spaxel spectra
-with calibrated uncertainties. Everything is JAX-native: JIT-compilable,
-GPU-capable, and differentiable end to end.
+- **The spectrograph.** `LensletSpectrograph` collects the light of a turned array of square
+  lenslets and spreads it into one short spectrum per lenslet. It is a clean design, or a real
+  instrument: places of the spots from a wavelength calibration, their shapes from measured
+  templates, and the share of its light that each lenslet passes. It goes into an instrument of
+  `coronagraphoto` as its `camera`.
+- **A cube.** `extract_cube` gives the spectrum of every lenslet of a frame with its covariance, by
+  least squares over all lenslets at one time.
+- **The spectrum of one source.** `measure_spectrum` fits it to the frames themselves, with the
+  drift, the star image, the dust and the sky in its errors.
 
-## Features
-
-- **Compiled forward model**: the lenslet grid, dispersion polynomial, and
-  pixel-integrated PSFlets (Gaussian, Moffat, or tabulated templates) become
-  one sparse matrix-vector product, with no per-lenslet loops at runtime.
-- **Derived spatial sampling**: the focal-plane pixels per lenslet follow from
-  the descriptor's on-sky pitch and the cube plate scale, with build-time
-  coverage and Nyquist diagnostics, rather than from a free knob.
-- **Nyquist spectral grids**: helpers implement the
-  `n = ceil(R ln(lam2 / lam1))` channel rule, log-spaced channel grids, and
-  flux-conserving rebinning from an oversampled render grid.
-- **PSFlet template packs**: a documented npz format carries pixel-integrated
-  PSFlet templates (per field anchor and wavelength, with optional wavecal
-  centroid corrections) from any generator, such as a wave-optics propagation
-  of the lenslet train, into the forward model.
-- **Linear extraction with error bars**: a matrix-free noise-weighted
-  least-squares solve, and the per-spaxel Gauss-Markov
-  covariance whose diagonal gives per-wavelength uncertainties.
-- **One operator everywhere**: the extraction exports the same `H` the
-  simulation used, so simulation studies and data reduction share a single
-  forward model.
+Everything compiles and has derivatives.
 
 ## Installation
 
@@ -50,77 +32,64 @@ pip install coronachrome
 ## Quick example
 
 ```python
+import math
+
+import jax
 import jax.numpy as jnp
-from optixstuff.grids import Image, Measure, PixelGrid, SkyOrientation
-from optixstuff import LensletDisperser
+import numpy as np
+from chargedup import IntegratingDetector as Hardware
+from chargedup.integration import IntegratingDetector
+from hwoutils.precision import enable_x64
+from optixstuff import FramePlan
+from optixstuff.spectral import Band
 
-from coronachrome import IFSRenderer, build_ir, extract_spectra, spectral_grid
+from coronachrome import (
+    LensletSpectrograph,
+    RoundSpots,
+    SpotPlaces,
+    extract_cube,
+    lenslet_response,
+)
 
-disperser = LensletDisperser(
-    pitch_m=174e-6,
-    pixsize_m=13e-6,
-    angle_rad=0.4636,
-    lam_ref_nm=660.0,
-    pix_per_reselt=2.0,
-    dispersion_coeffs=jnp.array([100.0, 0.0]),
-    psflet_params=jnp.array([0.7]),
-    psflet_ref_nm=660.0,
-    grid_kind="square",
+enable_x64()
+
+# Spots two pixels wide and 13.4 pixels apart, and a resolving power of 50 on two pixels.
+camera = LensletSpectrograph(
+    Band(600.0, 720.0),
     n_lenslets=8,
-    psflet_kind="gaussian",
-    detector_shape=(256, 256),
-    sky_pitch_arcsec=0.014,
+    pitch_arcsec=0.011,
+    angle_rad=math.atan(1 / 2),
+    places=SpotPlaces.straight(13.4, (0.0, 100.0), reference_nm=660.0),
+    spots=RoundSpots(0.85, reference_nm=660.0),
 )
+hardware = Hardware(
+    pixel_scale_arcsec=camera.pixel_arcsec,
+    shape=(180, 200),
+    qe=0.9,
+    read_noise_e_rms=2.0,
+)
+detector = IntegratingDetector(hardware, oversample=2)
+plan = FramePlan(frame_time_s=1000.0, n_frames=1)
 
-bands = spectral_grid(resolving_power=50.0, low_nm=620.0, high_nm=700.0)
-fp_grid = PixelGrid.regular(
-    (64, 64), 0.007, "arcsec", orientation=SkyOrientation(pa_y_deg=0, parity=-1)
-)
-ir = build_ir(disperser, bands, fp_grid)
-renderer = IFSRenderer(ir)
+# What light on each lenslet adds to a frame, for a flux in photons/s/m^2/nm.
+rule = camera.rule(camera.band)
+gain = 25.0 * 0.3 * 0.9 * plan.live_time_s * rule.weights_nm
+edges_nm = np.linspace(600.0, 720.0, 10)
+response = lenslet_response(camera, detector, rule, gain, plan, edges_nm=edges_nm)
 
-cube = Image(
-    jnp.ones((len(bands), 64, 64)),
-    fp_grid,
-    ("band",),
-    measure=Measure.integral(),
-    quantity="phot/s",
-    reconstruction="nearest",
-)
-detector = renderer.forward_spmv(cube)  # Image on a meter detector grid
-spectra = extract_spectra(renderer, detector)  # Image on the lenslet sky grid
-assert spectra.quantity == "phot/s"
+charge = response.frame(1e-2 * jnp.ones((9, 8, 8)))
+frame = detector.draw(jax.random.key(0), charge, plan)
+law = detector.law(jnp.zeros(frame.shape), plan, 0)
+cube = extract_cube(law, frame, jnp.zeros(frame.shape, int), response)
+assert cube.flux.shape == cube.errors.shape == (9, 8, 8)
 ```
 
-`LensletLayout` centres the array geometrically: its centres subtract
-`(n-1)/2`. Focal-plane centres come from the input grid; detector centres come from
-`hwoutils.radial.get_center`.
+The [documentation](https://coronachrome.readthedocs.io) goes from a picture of a frame to a
+spectrum with its error, says what the calibration of a real instrument has to hold, and compares
+the cube with the fit of one source.
 
-Each cube plane integrates one `optixstuff.spectral.Band` interval. Its
-reference wavelength is `Band.geometric_center_nm`, distinct from the
-arithmetic `Band.center_nm`.
-Lenslet collection exactly integrates piecewise-constant focal pixels by
-cell/pixel overlap; smooth reconstructions, including band-limited images,
-use that approximation (see the sampling contracts). An input in lambda/D must
-convert its grid through its `Frame` before rendering. Extraction preserves
-the detector quantity, so electron counts produce extracted electron counts.
-Count statistics come from a `chargedup` detector, given the dispersed rate
-times the exposure time; detector yield is applied to each wavelength before
-the contributions are combined.
+## Heritage
 
-## Documentation
-
-Full documentation, including the mathematical formulation, the sampling
-contracts, the PSFlet template pack format, and the CRISPY heritage mapping,
-lives at [coronachrome.readthedocs.io](https://coronachrome.readthedocs.io).
-
-## Heritage and roadmap
-
-coronachrome is a JAX reimplementation of the forward model in
-[CRISPY](https://github.com/mjrfringes/crispy), the WFIRST/Roman CGI IFS
-simulator, generalized to configurable dispersion laws and extended with
-differentiability and an analytic extraction covariance. Planned directions
-include an image-slicer geometry (a second `build_ir` registration), a
-regularized positivity and total-variation extractor, and physically
-propagated PSFlet template packs. See the documentation roadmap page for
-detail.
+The design follows [CRISPY](https://github.com/mjrfringes/crispy), the simulator of the
+spectrograph for the Roman coronagraph (Rizzo et al. 2017), and the extraction that of CHARIS
+(Brandt et al. 2017).

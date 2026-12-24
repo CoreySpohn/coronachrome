@@ -17,6 +17,8 @@ from priorities import Gaussian, GridNoise, SetLaw
 
 from coronachrome.lenslets import LensletSpectrograph
 from coronachrome.measure import _channels, measure_spectrum
+from coronachrome.places import SpotPlaces
+from coronachrome.spots import RoundSpots
 
 pytestmark = pytest.mark.float64_only(reason="sampled light is stored in 64 bits")
 BAND = Band(600.0, 720.0)
@@ -43,7 +45,12 @@ def bench():
     the electrons of another rule.
     """
     camera = LensletSpectrograph(
-        BAND, 5, 0.01, 174.0, math.atan(0.5), [1300.0, 0.0], 660.0, 11.0, 13.0
+        BAND,
+        5,
+        0.01,
+        math.atan(0.5),
+        SpotPlaces.straight(174 / 13, (0.0, 100.0), 660.0),
+        RoundSpots(11 / 13, 660.0),
     )
     grid = PixelGrid.regular(SHAPE, camera.pixel_arcsec, "arcsec")
     rule, cells = camera.rule(BAND), camera.cells()

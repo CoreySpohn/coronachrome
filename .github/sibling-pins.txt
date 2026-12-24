@@ -7,3 +7,4 @@ yippy @ git+https://github.com/HabitableWorldsObservatory/yippy@e4f400912054c1fa
 physicaloptix @ git+https://github.com/CoreySpohn/physicaloptix@b6465422de650d2f041c1c20b6e17e5ae5c07774
 sinchole @ git+https://github.com/CoreySpohn/sinchole@5861062c05844e14dada1b3e88cc4ce9fd8a3649
 priorities @ git+https://github.com/CoreySpohn/priorities@74d97efaa0ca820787ba701b52605cce7d5b5082
+chargedup @ git+https://github.com/CoreySpohn/chargedup@47a9a987722376aed008c7766421d9e60b75cec7

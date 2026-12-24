@@ -1,0 +1,288 @@
+"""A cube of spectra against dense matrices, drawn frames and a closed form."""
+
+import math
+from dataclasses import replace
+
+import ineedvalidation as vv
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from chargedup import IntegratingDetector as Hardware
+from chargedup.integration import IntegratingDetector
+from hwoutils.status import REJECTED
+from optixstuff import FramePlan
+from optixstuff.light import BandRule, Image, Passband
+from optixstuff.spectral import Band
+from optixstuff.spectrum import SourceResponse
+from priorities import Gaussian, GridNoise
+from scipy.special import erf
+
+from coronachrome.cube import extract_cube, lenslet_response
+from coronachrome.lenslets import LensletSpectrograph
+from coronachrome.measure import measure_spectrum
+from coronachrome.places import SpotPlaces, lattice
+from coronachrome.spots import RoundSpots
+
+pytestmark = pytest.mark.float64_only(reason="extraction needs 64 bits")
+BAND, PLAN, ANGLE = Band(600.0, 720.0), FramePlan(100.0, 1), math.atan(0.5)
+EDGES = np.geomspace(600.0, 720.0, 8)
+EDGES[[0, -1]] = 600.0, 720.0
+RULE = BandRule.from_band(BAND, order=6, breaks_nm=EDGES[1:-1])
+SIDE, PITCH, WAY = (64, 70), 5.5, 50.0
+"""Pixels, pixels between lenslets, and pixels per unit of log(wavelength)."""
+
+
+def share():
+    """Uneven lenslets, and one that is dark."""
+    share = np.random.default_rng(0).uniform(0.7, 1.2, (5, 5))
+    share[4, 0] = 0.0
+    return share
+
+
+def setup(camera, noise_e=3.0, shape=SIDE):
+    """Return a detector for a camera, and what light on its lenslets gives there."""
+    hardware = Hardware(
+        pixel_scale_arcsec=camera.pixel_arcsec,
+        shape=shape,
+        qe=1.0,
+        read_noise_e_rms=noise_e,
+    )
+    chip = IntegratingDetector(hardware, oversample=2, offset_e=40.0)
+    gain = 100.0 * RULE.weights_nm
+    return chip, lenslet_response(camera, chip, RULE, gain, PLAN, edges_nm=EDGES)
+
+
+@pytest.fixture(scope="module")
+def crowded():
+    """Five by five lenslets whose spectra lie 2.5 pixels apart, and their columns.
+
+    The columns are the light of each channel and lenslet in each pixel, from integrals
+    of Gaussians and without the camera, shape (pixels, channels, 25).
+    """
+    places = SpotPlaces.straight(PITCH, (1.5, WAY), 660.0)
+    spots = RoundSpots(0.85, 660.0)
+    camera = LensletSpectrograph(BAND, 5, 0.01, ANGLE, places, spots, share())
+    chip, response = setup(camera)
+    x, y = (PITCH * np.ravel(at) for at in lattice(5, ANGLE, xp=np))
+
+    def part(center, count, sigma):
+        away = np.arange(count)[:, None] - (count - 1) / 2 - center
+        ends = [erf((away + half) / (math.sqrt(2) * sigma)) for half in (0.5, -0.5)]
+        return (ends[0] - ends[1]) / 2
+
+    columns = np.zeros((*SIDE, 7, 25))
+    channel = np.searchsorted(EDGES, RULE.nodes_nm) - 1
+    for c, nm, weight in zip(channel, RULE.nodes_nm, RULE.weights_nm, strict=True):
+        sigma, along = 0.85 * nm / 660, 1.5 + WAY * math.log(nm / 660)
+        up, across = part(y, SIDE[0], sigma), part(x + along, SIDE[1], sigma)
+        spots = np.einsum("yl,xl,l->yxl", up, across, share().ravel())
+        columns[:, :, c] += 100 * weight * spots
+    return camera, chip, response, columns.reshape(-1, 7, 25)
+
+
+def bright_and_dim():
+    """Spectra of the lenslets: one a hundred times as bright as the one below it."""
+    flux = np.random.default_rng(1).uniform(0.05, 0.15, (7, 5, 5))
+    flux[:, 2, 2] *= 100
+    flux[:, 0, 4] *= 100
+    return flux
+
+
+@vv.case("cube-likelihood", "code-verification")
+def test_the_cube_is_the_dense_least_squares_fit(crowded):
+    """Fluxes and covariances of 24 lenslets against the inverse of the whole matrix.
+
+    A noisy frame with bad pixels. Fluxes agree to 1e-5 of their errors. Fails if a
+    neighbor is left out of the fit (some fluxes are then off by 10 errors), if the
+    share of a lenslet counts twice, if a bad pixel is read, or if the covariance is
+    that of a lenslet without neighbors.
+    """
+    _, chip, response, columns = crowded
+    flux = bright_and_dim()
+    light = np.einsum("pcl,cl->p", columns, flux.reshape(7, 25)).reshape(SIDE)
+    np.testing.assert_allclose(response.frame(flux), light, atol=1e-5 * light.max())
+    law = chip.law(jnp.asarray(light), PLAN, 0)
+    law = replace(law, mean=jnp.full((1, *SIDE), 40.0))
+    data = np.array(chip.draw(jax.random.key(0), jnp.asarray(light), PLAN))
+    words = np.zeros(SIDE, np.int32)
+    words[30:33, 33], words[20, 40] = REJECTED, REJECTED
+    data[words != 0] = np.nan
+    cube = extract_cube(law, data, words, response)
+
+    dense = columns.reshape(-1, 175)
+    live = dense.any(axis=0)
+    good = words.ravel() == 0
+    dense, left = dense[good][:, live], (data - 40.0).ravel()[good]
+    weight = 1 / np.asarray(law.noise.variance)[0].ravel()[good]
+    covariance = np.linalg.inv((dense.T * weight) @ dense)
+    due = covariance @ (dense.T @ (weight * left))
+    errors = np.sqrt(np.diag(covariance))
+    found = np.asarray(cube.flux).ravel()
+    np.testing.assert_allclose((found[live] - due) / errors, 0, atol=1e-5)
+    # Neighbors of neighbors are held, which leaves 2e-3 of a variance here.
+    np.testing.assert_allclose(np.ravel(cube.errors)[live], errors, rtol=1e-3)
+    whole = np.full((175, 175), np.nan)
+    whole[np.ix_(live, live)] = covariance
+    whole = whole.reshape(7, 25, 7, 25)
+    for j, i in ((2, 2), (1, 2), (0, 4)):
+        block = whole[:, 5 * j + i, :, 5 * j + i]
+        size = np.sqrt(np.outer(np.diag(block), np.diag(block)))
+        np.testing.assert_allclose(
+            cube.covariance[j, i] / size, block / size, atol=2e-3
+        )
+        assert np.all(np.diag(block, 1) < 0)
+    # What a pixel does to one flux is a row of the dense solution.
+    slope = jax.grad(lambda d: extract_cube(law, d, words, response).flux[3, 1, 2])
+    row = np.zeros(SIDE)
+    entry = np.flatnonzero(np.flatnonzero(live) == 3 * 25 + 7)[0]
+    row.ravel()[good] = covariance[entry] @ (dense.T * weight)
+    slopes = np.asarray(slope(jnp.asarray(data)))
+    np.testing.assert_allclose(slopes, row, atol=1e-6 * abs(row).max())
+    # The dark lenslet is not known, and says so.
+    assert np.isnan(cube.flux[:, 4, 0]).all() and np.all(cube.status[:, 4, 0])
+    assert np.isinf(np.diag(cube.covariance[4, 0])).all()
+    assert np.sum(cube.status != 0) == 7
+
+
+@vv.case("cube-scatter", "code-verification")
+def test_the_errors_are_the_scatter_of_the_cube(crowded):
+    """200 frames with photon and read noise: a bright, a dim and a crowded lenslet.
+
+    The whitened misses of each lenslet have 1,400 entries, so their mean square is
+    known to 4 percent and their mean to 0.03. Both have to be within five of these
+    errors. Fails if the light of a bright neighbor stays in a dim spectrum, or if the
+    quoted errors are off by 10 percent.
+    """
+    _, chip, response, _ = crowded
+    flux = bright_and_dim()
+    light = response.frame(flux)
+    law = replace(chip.law(light, PLAN, 0), mean=jnp.full((1, *SIDE), 40.0))
+    words = jnp.zeros(SIDE, jnp.int32)
+
+    def one(key):
+        cube = extract_cube(law, chip.draw(key, light, PLAN), words, response)
+        return cube.flux, cube.covariance
+
+    found, covariance = jax.lax.map(one, jax.random.split(jax.random.key(0), 200))
+    for j, i in ((2, 2), (0, 1), (1, 2)):  # bright, dim, dim beside the bright one
+        root = np.linalg.cholesky(np.asarray(covariance[0, j, i]))
+        miss = np.asarray(found[:, :, j, i]) - flux[:, j, i]
+        white = np.linalg.solve(root, miss.T)
+        assert abs(np.mean(white)) < 5 / math.sqrt(1400)
+        assert abs(np.mean(white**2) - 1) < 5 * math.sqrt(2 / 1400)
+
+
+@vv.case("cube-crowding", "code-verification")
+@pytest.mark.parametrize("sigmas_apart", [2.6, 3.5])
+def test_what_a_neighbor_costs(sigmas_apart):
+    """Two spectra side by side under even noise, against ``1 / sqrt(1 - r**2)``.
+
+    ``r`` is what two round spots share, ``exp(-d**2 / 4)`` for a distance of ``d``
+    standard deviations. Fails if the loss is that of the variance or of one channel.
+    """
+    band, sigma = Band(655.0, 665.0), 1.0
+    # A pixel adds its own width to that of a spot.
+    pitch = sigmas_apart * math.sqrt(sigma**2 + 1 / 12)
+    places = SpotPlaces.straight(pitch, (0.0, 600.0), 660.0)
+    only = np.array([[1.0, 1.0], [0.0, 0.0]])
+    camera = LensletSpectrograph(
+        band, 2, 0.01, math.pi / 2, places, RoundSpots(sigma, 660.0), only
+    )
+    chip = IntegratingDetector(
+        Hardware(
+            pixel_scale_arcsec=camera.pixel_arcsec,
+            shape=(41, 51),
+            qe=1.0,
+            read_noise_e_rms=3.0,
+        ),
+        oversample=2,
+    )
+    rule = camera.rule(band)
+    edges = np.linspace(655.0, 665.0, 5)
+    response = lenslet_response(
+        camera, chip, rule, rule.weights_nm, PLAN, edges_nm=edges
+    )
+    law = chip.law(jnp.zeros((41, 51)), PLAN, 0)
+    blank = np.zeros((41, 51))
+    cube = extract_cube(law, blank, blank.astype(np.int32), response)
+    due = 1 / math.sqrt(1 - math.exp(-(sigmas_apart**2) / 2))
+    np.testing.assert_allclose(cube.loss[:, 0], due, rtol=2e-3)
+
+
+@vv.case("cube-source", "code-verification")
+def test_a_source_from_the_cube_and_from_the_frame(crowded):
+    """One source over nine lenslets: the cube holds what the fit of the frame finds.
+
+    The best mean of the lenslets, each with its covariance, has the errors of
+    ``measure_spectrum`` to 5 percent. It takes neighbors as independent, which costs
+    this in spectra that lie 2.5 pixels apart, and nothing in ones 6 apart. Fails if the
+    cube has another unit than the spectrum of a source, or if it loses light.
+    """
+    camera, chip, response, _ = crowded
+    x, y = lattice(5, 0.0, xp=np)
+    part = np.exp(-(x**2 + y**2) / (2 * 0.9**2)) / (2 * math.pi * 0.9**2)
+    truth = np.linspace(2.0, 3.0, 7)
+    light = response.frame(np.multiply.outer(truth, part))
+    law = replace(chip.law(light, PLAN, 0), mean=jnp.full((1, *SIDE), 40.0))
+    data = chip.draw(jax.random.key(0), light, PLAN)
+    words = np.zeros(SIDE, np.int32)
+    cube = extract_cube(law, data, words, response)
+
+    def one(node):
+        dark = jnp.zeros(part.shape, jnp.int32)
+        spots = camera.spread(jnp.asarray(part), dark, node[0], chip.cells())
+        return 100 * node[1] * chip.gather(spots).data
+
+    nodes = jax.lax.map(one, (jnp.array(RULE.nodes_nm), jnp.array(RULE.weights_nm)))
+    zero = np.zeros(RULE.nodes_nm.size)
+    source = SourceResponse(
+        Image(nodes, 0, chip.grid, ("node",), "total"),
+        Passband(RULE),
+        (0.0, 1.0),
+        "one",
+        "a",
+        zero + 1,
+        zero,
+        {},
+    )
+    spectrum = measure_spectrum(
+        law, data[None], words[None], [source], name="a", edges_nm=EDGES
+    )
+    belief = spectrum.measurements[0].factor.gaussian()
+    errors = np.sqrt(np.sum(np.asarray(belief.root) ** 2, axis=1))
+    weight = (
+        np.linalg.inv(np.minimum(cube.covariance, 1e9)) * (part**2)[..., None, None]
+    )
+    covariance = np.linalg.inv(weight.sum((0, 1)))
+    flux = np.nan_to_num(np.moveaxis(cube.flux, 0, -1)) / part[..., None]
+    found = covariance @ np.einsum("jicd,jid->c", weight, flux)
+    np.testing.assert_allclose(np.sqrt(np.diag(covariance)), errors, rtol=0.05)
+    np.testing.assert_allclose((found - belief.mean) / errors, 0, atol=0.3)
+
+
+def test_a_law_that_a_cube_cannot_hold_is_refused(crowded):
+    """Fails if a drift that lenslets share is taken for noise of single pixels."""
+    _, chip, response, _ = crowded
+    blank = np.zeros(SIDE)
+    words = blank.astype(np.int32)
+    law = chip.law(jnp.asarray(blank), PLAN, 0)
+    drift = replace(
+        law,
+        response=jnp.ones((1, *SIDE, 1)),
+        belief=Gaussian(("drift",), [0.0], [[1.0]]),
+        reads=((0,),),
+    )
+    with pytest.raises(ValueError, match="shares unknowns"):
+        extract_cube(drift, blank, words, response)
+    two = jnp.ones((2, *SIDE))
+    pair = replace(
+        law,
+        mean=two,
+        status=0 * two.astype(jnp.int32),
+        noise=GridNoise(two, two),
+        response=jnp.zeros((2, *SIDE, 0)),
+        reads=((), ()),
+    )
+    with pytest.raises(ValueError, match="each exposure by itself"):
+        extract_cube(pair, blank, words, response)

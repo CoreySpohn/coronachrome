@@ -1,56 +1,83 @@
-# Measurement covariance and nuisance marginalization
+# The spectrum of one source, or a cube of all
 
-An IFS measurement is only as good as the error bar attached to it, and the
-error bar depends on what the analysis is willing to assume. This page states
-what coronachrome's extraction covariance means, why it is optimistic whenever
-a residual speckle field is present, and which function accounts for that field
-instead of conditioning on it.
+A frame of a spectrograph with lenslets answers two questions, and each has its own function.
 
-## Two faces of the same operator
+**What is the spectrum of every lenslet?** {func}`~coronachrome.extract_cube` answers it. It knows
+nothing about what is in the sky. This is what an instrument team delivers, and what you want for a
+first look, for a disk, or when you do not know where a planet is.
 
-The forward model is linear, $y = H x$, where $x$ is the spatially sampled
-focal-plane cube in channel space and $y$ is the dispersed detector image. That
-single operator supports two different questions.
+**What is the spectrum of this planet?** {func}`~coronachrome.measure_spectrum` answers it. It needs to
+know where the planet is and what the image of a point looks like. It fits the frames themselves, with
+one free flux in each channel.
 
-The **reduction** question is: given a detector image, what is the spectrum in
-every spaxel? The unknown is a free spectrum per lenslet, the estimator is the
-noise-weighted least squares of {func}`~coronachrome.extract_spectra`, and its covariance
-is the Gauss-Markov matrix computed by
-{func}`~coronachrome.spectrum_covariance`,
+This page says what the cube holds, what it does not hold, and what you lose on the way over it.
 
-$$
-R_\text{spec} = \left(H^\top W H\right)^{-1}, \qquad W = \operatorname{diag}(1 / N).
-$$
+## The cube and its errors
 
-The **characterization** question is: given the detector images, how bright is
-the planet at each wavelength? Here the unknown is not a free spectrum per spaxel.
-The planet's spatial distribution is known at every wavelength, from the
-off-axis PSF at its position, and only its brightness per wavelength is
-unknown. The scene is parameterized, not extracted, and the residual speckle
-field has a place in the model.
-
-## What $R_\text{spec}$ assumes
-
-$R_\text{spec}$ is the covariance of the extracted spectrum **conditional on a
-known residual speckle field**. It propagates detector noise through the
-inverse operator and nothing else. In an observation where the speckle field is
-uncertain, and it always is, the honest covariance of the same extraction picks
-up a second term,
+The frame is linear in the light: $y = H z + \text{noise}$, with $z$ the flux in each channel of each
+lenslet, and $H$ the pattern of pixels that one unit of it makes. The cube is the $z$ that fits best,
 
 $$
-\operatorname{Cov}[\hat{s}] = R_\text{spec} + S \, \Sigma_\nu \, S^\top,
-\qquad S = \frac{\partial \hat{s}}{\partial \nu},
+\hat z = \left(H^\top W H\right)^{-1} H^\top W y, \qquad
+\operatorname{Cov}[\hat z] = \left(H^\top W H\right)^{-1},
 $$
 
-where $\nu$ are the coefficients of the residual field in some mode basis and
-$\Sigma_\nu$ is their prior covariance. The added term is not diagonal, is
-correlated over long wavelength baselines, and is correlated with the planet's
-own extraction. Inflating per-wavelength error bars cannot reproduce it.
+with $W$ one over the variance of each pixel. All lenslets are in one fit. So the light that a
+spectrum gets from its neighbors is separated from its own, and what this costs is in the errors.
 
-## The covariance that contains the field
+`cube.covariance[j, i]` is the block of this matrix for the channels of one lenslet, with its neighbors
+free. Over 200 simulated frames of a crowded array the scatter agrees with it, for a bright lenslet, a
+dim one, and a dim one beside a bright one.
 
-{func}`~coronachrome.measure_spectrum` answers the second question. It fits the
-spectrum of one source to the frames, all lenslets and wavelengths at once, with
+## When two spectra cannot be told apart
+
+Two spectra side by side share pixels. Let $r$ be the overlap of their spots: the sum of their product
+over the pixels, divided by that of a spot with itself. Under even noise the error of each spectrum is
+$1 / \sqrt{1 - r^2}$ times what it would be alone. For round spots with a standard deviation of $\sigma$
+at a distance $d$, $r = \exp(-d^2 / 4 \sigma^2)$. For spots that are 2 pixels wide at half of their
+height, to which the pixels add a little width:
+
+| Distance in pixels | 6 | 3 | 2.2 | 1.5 | 1 | 0.5 |
+|---|---|---|---|---|---|---|
+| Error over the error alone | 1.00 | 1.002 | 1.03 | 1.15 | 1.5 | 2.6 |
+
+At no distance the two are one spectrum, and no frame tells them apart. A
+{class}`~coronachrome.LensletSpectrograph` refuses a design in which two spectra come closer than the
+width of a spot. `cube.loss` gives this ratio for every channel, with all neighbors at one time. A
+channel that no pixel holds, such as one on a bad column, is marked in `cube.status`. Its flux is NaN
+and its variance infinite.
+
+## What the way over the cube costs
+
+One planet was measured in 1,000 simulated frames in both ways. The numbers are the scatter of a
+channel over that of `measure_spectrum`, in the median of nine channels. The planet has a width of
+two lenslets, and its brightest lenslet gets a fifth of its light.
+
+| What makes the noise | S/N in a channel | Cube, best weights | Cube, sum of 12 lenslets | Cube, brightest lenslet |
+|---|---|---|---|---|
+| read noise | 3.5 | 1.00 | 1.15 | 1.8 |
+| an even sky and photons | 7 | 1.00 | 1.09 | 1.9 |
+| read noise, spectra 2.2 pixels apart and not 6 | 3.4 | 1.02 | 1.15 | 1.8 |
+| starlight as bright as the planet, known to 10 percent | 7 | 1.4 | 2.3 | 2.0 |
+| the same | 40 | 5.9 | 11 | 3.4 |
+
+**Where each pixel has its own noise and nothing else is unknown, the cube loses nothing.** The best
+weights are the shares of the planet's light in each lenslet and the covariance of the cube, as in the
+[tutorial](../tutorials/frame_to_spectrum). A plain sum over the lenslets costs 9 to 15 percent, and
+the brightest lenslet alone costs a factor of two.
+
+**Where the lenslets share an error, the cube loses a lot, and its errors do not say so.** Starlight
+that is 10 percent brighter than believed is so in all lenslets. `measure_spectrum` has this in its
+law. It tells the starlight from the planet by its pattern, and what it cannot tell apart is in the
+errors. The cube does not know of it. In the last two rows the real scatter of a channel is 1.4 and 6
+times what the cube quotes, and that of the mean over all channels 5 and 13 times.
+
+So take the cube to look, and `measure_spectrum` to measure. Whoever starts from a cube has to fit the
+starlight and the planet to it together, and needs a model for what the starlight does.
+
+## What `measure_spectrum` puts into the errors
+
+It fits the spectrum of one source to the frames, all lenslets and wavelengths at once, with
 the covariance of a `priorities.SetLaw`. Whatever that law integrates over, a
 drift of the wavefront, a star image that several rolls share or a calibration,
 is in the errors, correlations between the channels included. A background that
@@ -100,7 +127,5 @@ detector, because its own photons are missing in the noise.
 
 ## Precision
 
-{func}`~coronachrome.measure_spectrum` and
-{func}`~coronachrome.spectrum_covariance` need double precision. Call
-`hwoutils.precision.enable_x64()` before you build the renderer and its inputs.
-Otherwise they raise `hwoutils.precision.PrecisionError`.
+Both functions need double precision. Call `hwoutils.precision.enable_x64()` first, or they raise
+`hwoutils.precision.PrecisionError`.

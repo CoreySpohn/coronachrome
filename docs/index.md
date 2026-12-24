@@ -1,100 +1,49 @@
 # coronachrome
 
-A JAX lenslet integral-field-spectrograph (IFS) forward model and spectral
-extractor for the Habitable Worlds Observatory.
+A spectrograph with lenslets for coronagraphs, in JAX: the frames that it takes, and the spectra
+that are in them.
 
-`coronachrome` takes a band-integrated focal-plane `optixstuff.grids.Image` (for example from
-{mod}`coronagraphoto`) together with a hardware description (an
-{class}`optixstuff.LensletDisperser`), and produces the
-dispersed IFS detector image: a field of per-lenslet micro-spectra, where each
-lenslet's light is spread into a short spectrum on the detector. It also inverts
-that forward model to recover per-lenslet spectra from a detector image, with
-calibrated uncertainties. Channels are `Band`s; detector and extracted outputs
-are Images with explicit grids, measures and quantities. The whole forward and inverse path is JAX-native,
-so it is JIT-compilable, GPU-capable, and differentiable end to end.
+An array of small lenses in the focal plane takes the light of every place in an image, and a prism
+spreads the light of each lens into a short spectrum on the detector. `coronachrome` has
 
-## What it does
+- **the spectrograph**, {class}`~coronachrome.LensletSpectrograph`. It takes the light of any optic of
+  the suite and gives a detector of `chargedup` its charge, one wavelength at a time, with status
+  words and with derivatives. It is a clean design, or a real instrument with measured places and
+  shapes of its spots;
+- **the cube**, {func}`~coronachrome.extract_cube`: the spectrum of every lenslet from one frame, with
+  its covariance;
+- **the spectrum of one source**, {func}`~coronachrome.measure_spectrum`: straight from the frames, with
+  the errors that a drift, a star image, dust and sky leave in it.
 
-- **Forward model.** A lenslet array samples the focal plane, and each lenslet
-  disperses its light into a micro-spectrum placed on the detector. coronachrome
-  compiles this geometry into a single sparse operator and applies it as one
-  matrix-vector product.
-- **Extraction.** Given a detector image and a per-pixel noise model, coronachrome
-  recovers the per-lenslet spectra by inverting the same operator: a noise-weighted
-  least-squares solve, and its covariance for per-wavelength error bars.
-- **Differentiable.** The forward pass and the extraction both carry gradients, so
-  coronachrome can sit inside a fitting or spectral-retrieval loop.
-- **Honest error bars.** The extraction covariance is conditional on a known
-  residual speckle field. When the field is uncertain, `measure_spectrum` fits the
-  spectrum of one source with that uncertainty in its errors.
-  See [Measurement covariance](explanation/measurement_covariance).
-- **Sampling contracts.** The focal-plane pixels per lenslet are derived from the
-  descriptor's on-sky pitch and the cube plate scale (with build-time coverage and
-  Nyquist diagnostics), and spectral channel grids follow the one-channel-per-
-  resolution-element rule with flux-conserving rebinning. See
-  [Sampling contracts](explanation/sampling_contracts).
-- **PSFlet templates.** Beyond the analytic Gaussian and Moffat profiles, a
-  documented template-pack format carries tabulated, field- and
-  wavelength-dependent PSFlets (with optional wavecal centroid corrections) from
-  any generator into the forward model. See
-  [PSFlet template packs](explanation/psflet_templates).
+Start with [a frame and the spectra in it](tutorials/frame_to_spectrum).
 
 ## Where it sits
 
-coronachrome is a forward model. It does not generate scenes, compute PSFs, or
-apply detector noise:
-
-- Scenes (stars, planets, disks) come from {mod}`skyscapes`, rendered to a
-  focal-plane datacube by {mod}`coronagraphoto`.
-- Hardware (primary, coronagraph, detector, and the lenslet disperser) is described
-  by {mod}`optixstuff`. The detector noise model, including the per-pixel variance
-  used to weight the extraction, lives on the optixstuff detector.
-- Post-processing and spectral retrieval consume coronachrome's extracted spectra
-  and their covariance.
+Scenes come from `skyscapes`, optics from `physicaloptix`, `yippy` or the toys of `optixstuff`, and
+detectors from `chargedup`. `coronagraphoto` puts them together: give an instrument of an
+observatory `camera=spectrograph`, and its exposures are dispersed.
 
 ## Heritage
 
-coronachrome is a JAX reimplementation of the forward model in
-[CRISPY](https://github.com/mjrfringes/crispy), the WFIRST/Roman CGI IFS simulator
-from NASA Goddard. It keeps CRISPY's physics and inverse-problem structure,
-generalizes the WFIRST-specific dispersion to a configurable model, replaces the
-nested per-lenslet loops with a single sparse matrix-vector product, and adds
-differentiability and an analytic extraction covariance. See
-[CRISPY heritage](explanation/crispy_heritage) for the full mapping.
+The design follows [CRISPY](https://github.com/mjrfringes/crispy), the simulator of the spectrograph
+for the Roman coronagraph (Rizzo et al. 2017), and the extraction that of CHARIS (Brandt et al.
+2017). The files of both can be read: see [the calibration](explanation/calibration).
 
-## Roadmap
+```{toctree}
+:maxdepth: 1
+:caption: Tutorial
+:hidden:
 
-coronachrome's linear-operator core is in place; the library is growing along
-three axes:
-
-- **Geometries.** The lenslet array is the primary IFS geometry. An
-  image-slicer builder is planned as a second builder on its own descriptor
-  type, targeting ultraviolet channels where lenslets are not practical.
-- **Extraction.** The linear tier (least squares, covariance)
-  is complete. A regularized extractor with positivity and total-variation
-  penalties is planned for crowded fields and low signal-to-noise regimes
-  where the unconstrained least squares rings.
-- **PSFlet fidelity.** The template-pack seam accepts physically propagated
-  PSFlets today (see [PSFlet template packs](explanation/psflet_templates));
-  a wave-optics generator that emits packs from a propagated lenslet train
-  (micro-pupil, sinc-squared wings, pinhole masks, field-dependent
-  aberrations, per-lenslet wavelength solutions) is planned in the
-  [physicaloptix](https://pypi.org/project/physicaloptix/) package, alongside
-  an end-to-end benchmark of the forward model against CRISPY output for an
-  identical scene.
+tutorials/frame_to_spectrum
+```
 
 ```{toctree}
 :maxdepth: 1
 :caption: Explanation
 :hidden:
 
-explanation/model
-explanation/lenslet_geometry
-explanation/sampling_contracts
-explanation/psflet_templates
+explanation/calibration
 explanation/measurement_covariance
-explanation/mathematical_formulation
-explanation/crispy_heritage
 ```
 
 ```{toctree}
