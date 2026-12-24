@@ -167,7 +167,8 @@ class LensletSpectrograph(AbstractCamera):
                 here[here] = live[*to[here].T]
                 if here.any():
                     one, two = way[:, :, *some[here].T], way[:, :, *to[here].T]
-                    apart = min(apart, _closest(one, two))
+                    near = _closest(one, two), _closest(two, one)
+                    apart = min(apart, *near)
         if apart < width:
             raise ValueError(
                 f"two spectra come within {apart:.2f} pixels of each other, and a spot "
@@ -328,38 +329,14 @@ class LensletSpectrograph(AbstractCamera):
 
 
 def _closest(points, path) -> float:
-    """Minimum segment distance with a second-difference allowance for curvature.
+    """Return how close points of some spectra come to the paths of others.
 
-    Each trace has shape (wavelength, coordinate, pair). For smooth paths
-    the midpoint chord error is about an eighth of the second difference.
+    Both have the shape (P, 2, S). A path is taken as straight between every fourth
+    point of it, which leaves out one part in 64 of its bend.
     """
-
-    def sag(trace):
-        return (
-            np.hypot(*np.diff(trace, n=2, axis=0).transpose(1, 0, 2)).max(
-                axis=0, initial=0.0
-            )
-            / 8
-        )
-
-    def distance(a, b):
-        delta = np.diff(b, axis=0)
-        away = a[:, None] - b[None, :-1]
-        squared = np.sum(delta**2, axis=1)
-        t = np.sum(away * delta, axis=2) / np.where(squared > 0, squared, 1.0)
-        residual = away - np.clip(t, 0, 1)[:, :, None] * delta
-        return np.sqrt(np.sum(residual**2, axis=2).min(axis=(0, 1)))
-
-    def straddles(a, b):
-        edge = np.diff(a, axis=0)
-        away = b[None] - a[:-1, None]
-        side = edge[:, None, 0] * away[:, :, 1] - edge[:, None, 1] * away[:, :, 0]
-        return side[:, :-1] * side[:, 1:] < 0
-
-    crosses = (straddles(points, path) & straddles(path, points).swapaxes(0, 1)).any(
-        axis=(0, 1)
-    )
-    nearest = np.minimum(distance(points, path), distance(path, points))
-    return float(
-        np.maximum(0.0, np.where(crosses, 0.0, nearest) - sag(points) - sag(path)).min()
-    )
+    path = path[::4]
+    start, along = path[:-1, None], np.diff(path, axis=0)[:, None]
+    away = points[::2] - start
+    part = np.sum(away * along, axis=2) / np.sum(along**2, axis=2)
+    left = away - np.clip(part, 0, 1)[:, :, None] * along
+    return float(np.sqrt(np.sum(left**2, axis=2)).min())

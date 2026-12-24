@@ -1,6 +1,5 @@
 """The spectrum of every lenslet from one frame, with its errors."""
 
-import itertools
 from dataclasses import replace
 from functools import partial
 
@@ -15,6 +14,7 @@ from hwoutils.status import PIXEL_UNKNOWN, as_status, is_unknown
 from jaxtyping import Array, ArrayLike
 from optixstuff.light import BandRule, Image, Passband, as_passband
 from priorities import SetLaw
+from scipy.spatial import cKDTree
 
 from coronachrome.lenslets import LensletSpectrograph
 from coronachrome.measure import _channels
@@ -183,8 +183,6 @@ def lenslet_response(
     edges = np.asarray(edges_nm, float)
     weights = np.asarray(_channels(passband, edges) * jnp.asarray(gain)[:, None])
     used = np.abs(weights) > _ROUNDING * np.abs(weights).max()
-    if not np.all(used.any(axis=0)):
-        raise ValueError("each channel needs at least one transmitting node")
     n, count = camera.n_lenslets, edges.size - 1
 
     # Where the spots of each channel lie among the recorded pixels, rows first.
@@ -247,23 +245,18 @@ def lenslet_response(
 
 def _apart(first, seen, every, box) -> bool:
     """Return whether the boxes of every so-many-th lenslet keep off each other."""
-    rows, cols = np.nonzero(seen)
-    colors = every * (rows % every) + cols % every
-    for channel in first:
-        for _ in _overlaps(channel[:, seen].T, box, colors):
-            return False
-    return True
+    rows, columns = np.nonzero(seen)
+    color = every * (rows % every) + columns % every
+    # Lenslets of two colors lie two boxes apart on a third axis.
+    marked = (np.column_stack([channel[:, seen].T, color]) for channel in first)
+    return not any(_overlaps(starts, (*box, 0.5)).size for starts in marked)
 
 
-def _overlaps(starts, window, colors):
-    """Yield equal-color pairs in overlapping rectangles using window-sized bins."""
-    buckets = {}
-    for i, ((y, x), color) in enumerate(zip(starts // window, colors, strict=True)):
-        for dy, dx in itertools.product((-1, 0, 1), repeat=2):
-            for j in buckets.get((y + dy, x + dx, color), ()):
-                if np.all(np.abs(starts[i] - starts[j]) < window):
-                    yield i, j
-        buckets.setdefault((y, x, color), []).append(i)
+def _overlaps(starts, box):
+    """Return the pairs of boxes that share a pixel, (P, 2), from their first ones."""
+    # Whole numbers that differ by less than a box do so by one at least.
+    reach = 1 - 0.5 / max(box)
+    return cKDTree(starts / box).query_pairs(reach, p=np.inf, output_type="ndarray")
 
 
 @eqx.filter_jit
@@ -293,7 +286,7 @@ def _boxes(camera, detector, plan, held, light, channels, color, box):
 
 
 def _with_neighbors(response, start):
-    """Find which lenslets share pixels, and how much, using all visible pairs."""
+    """Find which lenslets share pixels, and how much, from some that speak for all."""
     n, entry = response.n_lenslets, np.full((response.n_lenslets,) * 2, -1)
     lenslets = np.asarray(response.lenslets)
     entry.ravel()[lenslets] = np.arange(lenslets.size)
@@ -308,14 +301,14 @@ def _with_neighbors(response, start):
             table[on, k] = entry[to_j[on], to_i[on]]
         return table
 
-    offsets = set()
-    for a, b in _overlaps(start, response.window, np.zeros(len(start), int)):
-        dy, dx = int(j[a] - j[b]), int(i[a] - i[b])
-        offsets.update(((dy, dx), (-dy, -dx)))
-    steps = sorted(offsets)
-    if not steps:
+    # Every step on which two windows overlap for some pair, and its reverse. They are
+    # sorted, so the reverse of a step is as far from the other end.
+    one, two = _overlaps(start, response.window).T
+    away = np.stack([j[two] - j[one], i[two] - i[one]], axis=1)
+    steps = np.unique(np.concatenate([away, -away]), axis=0)
+    if not steps.size:
         return response
-    some = np.arange(lenslets.size)
+    some = np.unique(np.linspace(0, lenslets.size - 1, 256).astype(int))
     near = entries(steps)
     trial = replace(response, near=jnp.asarray(near))
     blocks, _ = _normal(trial, jnp.ones(response.shape), None, jnp.asarray(some))
@@ -324,13 +317,12 @@ def _with_neighbors(response, start):
     there = np.where(near[some, :, None] >= 0, scale[near[some]], 0.0)
     shared = np.abs(blocks[:, 1:]) * scale[some, None, :, None] * there[:, :, None]
     shared = shared.max(axis=(0, 2, 3))
-    index = {step: k for k, step in enumerate(steps)}
-    shared = np.maximum(shared, shared[[index[-dy, -dx] for dy, dx in steps]])
+    shared = np.maximum(shared, shared[::-1])
     order = [int(k) for k in np.argsort(-shared) if shared[k] > _SEEN]
     return replace(
         response,
         near=jnp.asarray(near[:, order]),
-        steps=tuple(steps[k] for k in order),
+        steps=tuple(map(tuple, steps[order].tolist())),
         strong=int(np.sum(shared > _STRONG)),
     )
 

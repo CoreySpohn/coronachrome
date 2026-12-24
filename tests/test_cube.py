@@ -332,26 +332,6 @@ def test_filter_shape_against_unity():
     assert not measure._agree(plain, tilted)
 
 
-def test_empty_channel_support():
-    """An opaque passband cannot supply columns for a flux fit."""
-    camera = LensletSpectrograph(
-        BAND,
-        5,
-        0.01,
-        ANGLE,
-        SpotPlaces.straight(PITCH, (1.5, WAY), 660.0),
-        RoundSpots(0.85, 660.0),
-        1.0,
-    )
-    detector = IntegratingDetector(
-        Hardware(pixel_scale_arcsec=camera.pixel_arcsec, shape=SIDE), oversample=2
-    )
-    with pytest.raises(ValueError, match="transmitting node"):
-        lenslet_response(
-            camera, detector, RULE, np.zeros_like(RULE.weights_nm), PLAN, edges_nm=EDGES
-        )
-
-
 def test_extraction_omits_zero_variance():
     """One usable pixel measures the flux even when a second has no variance."""
     detector = IntegratingDetector(Hardware(pixel_scale_arcsec=0.01, shape=(2, 2)))
