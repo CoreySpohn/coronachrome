@@ -1,0 +1,545 @@
+"""The spectrum of every lenslet from one frame, with its errors."""
+
+import itertools
+from dataclasses import replace
+from functools import partial
+
+import equinox as eqx
+import jax
+import jax.numpy as jnp
+import lineax as lx
+import numpy as np
+from hwoutils.leaves import as_float_leaf, is_concrete
+from hwoutils.precision import require_float64
+from hwoutils.status import PIXEL_UNKNOWN, as_status, is_unknown
+from jaxtyping import Array, ArrayLike
+from optixstuff.light import BandRule, Image, Passband, as_passband
+from priorities import SetLaw
+
+from coronachrome.lenslets import LensletSpectrograph
+from coronachrome.measure import _channels
+
+__all__ = ["LensletResponse", "SpectralCube", "extract_cube", "lenslet_response"]
+
+_SEEN = 1e-9  # tol: algorithm, share of a spectrum that another one may hold unseen
+"""Two lenslets that share less than this are taken as independent."""
+_STRONG = 1e-3  # tol: algorithm, its square is the error in a variance
+"""Neighbors that share more than this are free in the covariance of a lenslet."""
+_SOLVED = 1e-9  # tol: algorithm, in units of the error of a channel
+_OPEN = 1e10  # tol: algorithm, variance over that of a channel by itself
+"""A channel beyond this is not measured: what is left of it is rounding."""
+_BATCH = 32
+"""Lenslets whose pixels are in memory at one time."""
+
+
+class LensletResponse(eqx.Module):
+    """What light on each lenslet adds to the record of a frame, channel by channel.
+
+    Make it once with :func:`lenslet_response`. It does not depend on the data, so it
+    serves every frame of an instrument that did not move.
+
+    Attributes:
+        boxes: Record in a box of pixels per photon/s/m^2/nm in one channel of one
+            lenslet, shape (L, C, h, w).
+        first: Row and column of the first pixel of each box in the frame, shape
+            (L, C, 2). Boxes may reach beyond the frame.
+        lenslets: Which lenslet of the raveled array each entry is, shape (L,). A
+            lenslet that passes no light or whose light misses the frame has none.
+        near: For each neighbor that shares pixels, its entry or -1, shape (L, M), the
+            one that shares most first.
+        steps: Way to these neighbors in the array, (j, i) each.
+        strong: How many of them are free in a covariance.
+        edges_nm: Edges of the channels, shape (C + 1,).
+        n_lenslets: Lenslets along each side.
+        shape: Shape of the frame.
+        window: Pixels, rows and columns, that hold all boxes of any lenslet.
+    """
+
+    boxes: Array = eqx.field(converter=as_float_leaf)
+    first: Array
+    lenslets: Array
+    near: Array
+    steps: tuple[tuple[int, int], ...] = eqx.field(static=True)
+    strong: int = eqx.field(static=True)
+    edges_nm: tuple[float, ...] = eqx.field(static=True)
+    n_lenslets: int = eqx.field(static=True)
+    shape: tuple[int, int] = eqx.field(static=True)
+    window: tuple[int, int] = eqx.field(static=True)
+
+    def frame(self, flux: ArrayLike) -> Array:
+        """Return the record of a cube of spectra without noise, dark charge or offset.
+
+        Args:
+            flux: Flux in each channel and lenslet, shape (C, n, n). What is not finite
+                counts as no light.
+
+        Returns:
+            The record, shape (ny, nx).
+        """
+        flux = jnp.asarray(flux)
+        flux = flux.reshape(flux.shape[0], -1)[:, self.lenslets].T
+        flux = jnp.where(jnp.isfinite(flux), flux, 0.0)
+        rows, columns = self._pixels(self.first)
+        return (
+            jnp.zeros(self.shape)
+            .at[rows[..., :, None], columns[..., None, :]]
+            .add(
+                flux[..., None, None] * self.boxes,
+                mode="drop",
+                wrap_negative_indices=False,
+            )
+        )
+
+    def _pixels(self, first):
+        """Return the rows and the columns of boxes, shapes (..., h) and (..., w)."""
+        return tuple(
+            first[..., axis, None] + jnp.arange(size, dtype=jnp.int32)
+            for axis, size in enumerate(self.boxes.shape[-2:])
+        )
+
+
+class SpectralCube(eqx.Module):
+    """The spectrum of every lenslet of a frame.
+
+    ``flux[c, j, i]`` is the light that falls on lenslet ``[j, i]`` in channel ``c``,
+    as a flux at the telescope: a source of flux ``F`` of which the lenslet gets the
+    share ``p`` gives ``p * F``. The share of the light that the lenslet passes, the
+    width of the spots and the light of its neighbors are taken out.
+
+    **Neighboring channels of a lenslet are anticorrelated**, the more so the narrower
+    they are against a spot. Whoever adds or compares channels needs ``covariance`` and
+    not ``errors``.
+
+    Attributes:
+        flux: Photons/s/m^2/nm, shape (C, n, n), as images of the array (see
+            :func:`~coronachrome.places.lattice`). NaN where ``status`` is unknown.
+        covariance: Covariance of the channels of each lenslet, whatever its neighbors
+            hold, shape (n, n, C, C). An unknown channel has an infinite variance.
+        loss: Error of a channel over the error that it would have without neighbors,
+            shape (C, n, n). For two spectra side by side whose round spots lie ``d``
+            standard deviations apart it is ``1 / sqrt(1 - exp(-d**2 / 2))``.
+        status: Status words, shape (C, n, n). Unknown is a channel without a good pixel
+            and a lenslet whose channels no pixel tells apart.
+        edges_nm: Edges of the channels in nm, shape (C + 1,).
+    """
+
+    flux: Array = eqx.field(converter=as_float_leaf)
+    covariance: Array = eqx.field(converter=as_float_leaf)
+    loss: Array = eqx.field(converter=as_float_leaf)
+    status: Array = eqx.field(converter=as_status)
+    edges_nm: tuple[float, ...] = eqx.field(static=True)
+
+    @property
+    def errors(self) -> Array:
+        """Standard deviation of each channel by itself, shape (C, n, n)."""
+        variance = jnp.diagonal(self.covariance, axis1=-2, axis2=-1)
+        return jnp.sqrt(jnp.moveaxis(variance, -1, 0))
+
+
+def lenslet_response(
+    camera: LensletSpectrograph,
+    detector,
+    passband: Passband | BandRule,
+    gain: ArrayLike,
+    plan,
+    *,
+    edges_nm: ArrayLike | None = None,
+    held: ArrayLike | None = None,
+) -> LensletResponse:
+    """Return what light on each lenslet adds to the frames of a spectrograph.
+
+    The spots are those of ``camera.disperse`` and the pixels those of ``detector``, so
+    a frame that both make is reproduced to the accuracy of its channels. Within a
+    channel the spectrum is taken as flat.
+
+    Args:
+        camera: The spectrograph, with its calibration of the night.
+        detector: The detector, an ``AbstractDetector`` of ``chargedup.integration``.
+        passband: Passband of the instrument, or a rule for an ideal filter.
+        gain: Electrons per photon/s/m^2/nm at each node, with the weight of the node
+            and the time of the light in it, shape (Q,). In ``coronagraphoto`` this is
+            ``instrument.response(telescope, detector) * rule.weights_nm *
+            plan.live_time_s``.
+        plan: Schedule of the read.
+        edges_nm: Edges of the channels in nm, shape (C + 1,). None takes the pieces of
+            the wavelength rule. One channel per two pixels is a good choice: a finer
+            one makes neighbors uncertain and tells nothing new.
+        held: Charge of the frame on ``detector.charge_grid``, for a detector whose
+            record bends. None is a dark one.
+
+    Returns:
+        The response.
+    """
+    require_float64("lenslet_response")
+    if not is_concrete(camera):
+        raise TypeError("make the response outside of a compiled function")
+    passband = as_passband(passband)
+    rule = passband.rule
+    camera.check_rule(rule)
+    camera.check_detector(detector.hardware.grid)
+    if edges_nm is None:
+        edges_nm = [rule.band.low_nm, *(piece[1] for piece in rule.pieces)]
+    edges = np.asarray(edges_nm, float)
+    weights = np.asarray(_channels(passband, edges) * jnp.asarray(gain)[:, None])
+    used = np.abs(weights) > 1e-12 * np.abs(weights).max()
+    n, count = camera.n_lenslets, edges.size - 1
+
+    # Where the spots of each channel lie among the recorded pixels, rows first.
+    at = [camera.spot_centers(nm) for nm in passband.nodes_nm]
+    at = np.stack([np.stack(detector.grid.unit_to_pixel(*xy)[::-1]) for xy in at])
+    reach = camera.spots.reach_px(camera.band) + detector.margin_px + 2
+    low = np.stack([at[used[:, c]].min(axis=0) for c in range(count)]) - reach
+    high = np.stack([at[used[:, c]].max(axis=0) for c in range(count)]) + reach
+    first = np.floor(low).astype(np.int32)
+    box = tuple(int(x) + 1 for x in np.ceil(high - first).max(axis=(0, 2, 3)))
+    frame = detector.grid.shape
+    on = [(first[:, a] < frame[a]) & (first[:, a] + box[a] > 0) for a in (0, 1)]
+    seen = np.any(on[0] & on[1], axis=0)
+    seen &= np.broadcast_to(np.asarray(camera.share) > 0, (n, n))
+    if not seen.any():
+        raise ValueError("no lenslet sends light to this detector")
+
+    # Light in lenslets far from each other goes through the camera and the detector at
+    # one time.
+    every = 1
+    while not _apart(first, seen, every, box):
+        every += 1
+    j, i = np.indices((n, n)) % every
+    color = every * j + i
+    light = np.stack([seen & (color == one) for one in range(every**2)]).astype(float)
+    most = used.sum(axis=0).max()
+    order = np.argsort(~used, axis=0, kind="stable")[:most].T
+    nodes = np.asarray(passband.nodes_nm)[order]
+    weights = np.where(used, weights, 0.0)[order, np.arange(count)[:, None]]
+    held = jnp.zeros(detector.charge_grid.shape) if held is None else held
+    lenslets = np.flatnonzero(seen)
+    first = first.reshape(count, 2, -1)[:, :, lenslets].transpose(2, 0, 1)
+    boxes = _boxes(
+        camera,
+        detector,
+        plan,
+        held,
+        light,
+        (jnp.asarray(nodes), jnp.asarray(weights), jnp.asarray(first).swapaxes(0, 1)),
+        jnp.asarray(color.ravel()[lenslets]),
+        box,
+    )
+
+    start = first.min(axis=1)
+    window = tuple(int(x) for x in (first.max(axis=1) - start).max(axis=0) + box)
+    response = LensletResponse(
+        boxes.swapaxes(0, 1),
+        jnp.asarray(first),
+        jnp.asarray(lenslets, jnp.int32),
+        jnp.zeros((lenslets.size, 0), jnp.int32),
+        (),
+        0,
+        tuple(edges.tolist()),
+        n,
+        frame,
+        window,
+    )
+    return _with_neighbors(response, start)
+
+
+def _apart(first, seen, every, box) -> bool:
+    """Return whether the boxes of every so-many-th lenslet keep off each other."""
+    n = seen.shape[0]
+    for dj, di in itertools.product(range(3), range(-2, 3)):
+        dj, di = every * dj, every * di
+        if (dj, di) <= (0, 0) or dj >= n or abs(di) >= n:
+            continue
+        here = np.s_[: n - dj, max(-di, 0) : n - max(di, 0)]
+        there = np.s_[dj:, max(di, 0) : n + min(di, 0)]
+        away = np.abs(first[..., *there] - first[..., *here])
+        clear = (away[:, 0] >= box[0]) | (away[:, 1] >= box[1])
+        if not np.all(clear | ~(seen[here] & seen[there])):
+            return False
+    return True
+
+
+@eqx.filter_jit
+def _boxes(camera, detector, plan, held, light, channels, color, box):
+    """Return the record of each channel of each lenslet in its box, (C, L, h, w)."""
+    cells, dark = detector.cells(), jnp.zeros(light.shape, jnp.int32)
+
+    def one(channel):
+        nodes, weights, first = channel
+
+        def add(total, node):
+            spots = camera.spread(light, dark, node[0], cells, ("source",))
+            return total + node[1] * spots.data, None
+
+        empty = jnp.zeros((light.shape[0], *cells.shape))
+        total, _ = jax.lax.scan(add, empty, (nodes, weights))
+        cutoff = camera.spots.finest_per_px(camera.band) / camera.pixel_arcsec
+        image = Image(total, 0, cells, ("source",), "density", cutoff)
+        charge = detector.gather(image).data
+        record = jax.lax.map(lambda x: detector.push_forward(x, held, plan), charge)
+        rows, columns = (first[:, a, None] + jnp.arange(box[a]) for a in (0, 1))
+        at = color[:, None, None], rows[:, :, None], columns[:, None, :]
+        inside = (rows >= 0)[:, :, None] & (columns >= 0)[:, None, :]
+        return jnp.where(inside, record.at[at].get(mode="fill", fill_value=0.0), 0.0)
+
+    return jax.lax.map(one, channels)
+
+
+def _with_neighbors(response, start):
+    """Find which lenslets share pixels, and how much, from some that speak for all."""
+    n, entry = response.n_lenslets, np.full((response.n_lenslets,) * 2, -1)
+    lenslets = np.asarray(response.lenslets)
+    entry.ravel()[lenslets] = np.arange(lenslets.size)
+    j, i = np.divmod(lenslets, n)
+
+    def entries(steps):
+        """Return the entry of the lenslet a step away from each, or -1."""
+        table = np.full((lenslets.size, len(steps)), -1, np.int32)
+        for k, (dj, di) in enumerate(steps):
+            to_j, to_i = j + dj, i + di
+            on = (to_j >= 0) & (to_j < n) & (to_i >= 0) & (to_i < n)
+            table[on, k] = entry[to_j[on], to_i[on]]
+        return table
+
+    # Every step on which two windows overlap for some pair.
+    steps, far = [], 0
+    while True:
+        far += 1
+        ring = [
+            step
+            for step in itertools.product(range(-far, far + 1), repeat=2)
+            if max(map(abs, step)) == far
+        ]
+        found = []
+        for step, to in zip(ring, entries(ring).T, strict=True):
+            pair = to >= 0
+            away = np.abs(start[to[pair]] - start[pair])
+            if np.any(np.all(away < response.window, axis=1)):
+                found.append(step)
+        steps += found
+        if not found:
+            break
+    if not steps:
+        return response
+    some = np.unique(np.linspace(0, lenslets.size - 1, 256).astype(int))
+    near = entries(steps)
+    trial = replace(response, near=jnp.asarray(near))
+    blocks, _ = _normal(trial, jnp.ones(response.shape), None, jnp.asarray(some))
+    size = np.sqrt(np.sum(np.asarray(response.boxes) ** 2, axis=(-2, -1)))
+    scale = np.divide(1.0, size, out=np.zeros_like(size), where=size > 0)
+    there = np.where(near[some, :, None] >= 0, scale[near[some]], 0.0)
+    shared = np.abs(blocks[:, 1:]) * scale[some, None, :, None] * there[:, :, None]
+    shared = shared.max(axis=(0, 2, 3))
+    order = [int(k) for k in np.argsort(-shared) if shared[k] > _SEEN]
+    return replace(
+        response,
+        near=jnp.asarray(near[:, order]),
+        steps=tuple(steps[k] for k in order),
+        strong=int(np.sum(shared > _STRONG)),
+    )
+
+
+@eqx.filter_jit
+def _normal(response, weights, data, which=None):
+    """Return the products of each lenslet with itself and its neighbors.
+
+    Args:
+        response: The response.
+        weights: Weight of each pixel, shape (ny, nx).
+        data: What the pixels hold, or None.
+        which: Entries to take, or None for all.
+
+    Returns:
+        ``sum(column * weight * column)``, shape (L, 1 + M, C, C), each lenslet itself
+        first, and ``sum(column * weight * data)``, shape (L, C).
+    """
+    count, frame = len(response.edges_nm) - 1, response.shape
+    weighted = jnp.zeros(frame) if data is None else weights * data
+
+    def one(entry):
+        start = response.first[entry].min(axis=0)
+        rows, columns = (
+            start[a] + jnp.arange(response.window[a], dtype=jnp.int32) for a in (0, 1)
+        )
+        inside = ((rows >= 0) & (rows < frame[0]))[:, None]
+        inside = inside & (columns >= 0) & (columns < frame[1])
+
+        def cut(image):
+            """Return the pixels of an image in the window of this lenslet."""
+            return jnp.where(inside, image[rows[:, None], columns], 0.0)
+
+        def columns_of(other):
+            """Return what each channel of a lenslet adds to this window, or nothing."""
+            at = response._pixels(response.first[other] - start)
+            at = jnp.arange(count)[:, None, None], at[0][:, :, None], at[1][:, None, :]
+            boxes = jnp.where(other >= 0, response.boxes[other], 0.0)
+            empty = jnp.zeros((count, *response.window))
+            return empty.at[at].set(boxes, mode="drop", wrap_negative_indices=False)
+
+        mine = columns_of(entry)
+        weighed = mine * cut(weights)
+        with_self = jnp.einsum("chw,dhw->cd", weighed, mine)
+        with_near = jax.vmap(
+            lambda other: jnp.einsum("chw,dhw->cd", weighed, columns_of(other))
+        )(response.near[entry])
+        blocks = jnp.concatenate([with_self[None], with_near])
+        return blocks, jnp.einsum("chw,hw->c", mine, cut(weighted))
+
+    if which is None:
+        which = jnp.arange(response.lenslets.size)
+    return jax.lax.map(one, which, batch_size=_BATCH)
+
+
+@eqx.filter_jit
+def extract_cube(
+    law: SetLaw, data: ArrayLike, status: ArrayLike, response: LensletResponse
+) -> SpectralCube:
+    """Return the spectrum of every lenslet from one frame, by least squares.
+
+    All lenslets and channels are fitted at once, each pixel weighted by one over its
+    variance, so the light that a spectrum gets from its neighbors is separated and not
+    counted twice. Bad pixels are left out, and the errors know it. This is the
+    extraction of CHARIS (Brandt et al. 2017, section 5.2) with the neighbors in the
+    fit and not subtracted afterwards.
+
+    **For the spectrum of one source take** :func:`~coronachrome.measure_spectrum` where
+    the image of the source is known. It fits the frame itself, so the levels of dust
+    and sky, a drift and a star image are in its errors. A cube knows of none of them.
+
+    **The noise must not come from these data**: a variance read from the frame favors
+    the pixels that came out low. Take the law at the charge of a model. If there is
+    none, extract once with the law of an even frame, put ``response.frame(cube.flux)``
+    into the law, and extract once more.
+
+    The noise of the pixels is taken as independent. Charge that couples to the
+    neighbors makes the errors too small: by 2 percent where each of the four neighbors
+    of a pixel gets 0.5 percent.
+
+    Args:
+        law: The law of the frame, from ``detector.law`` of ``chargedup``. Its mean is
+            what the frame holds without the light of the lenslets, such as the dark
+            charge and the offset, and what a model of it adds is measured on top.
+        data: The recorded frame, shape (ny, nx).
+        status: Its status words, same shape. An unknown pixel is left out.
+        response: What :func:`lenslet_response` gives.
+
+    Returns:
+        The cube.
+    """
+    require_float64("extract_cube")
+    if law.mean.shape != (1, *response.shape):
+        raise ValueError(
+            f"a cube comes from one frame of shape {response.shape}, and the law has "
+            f"the shape {law.mean.shape}: extract each exposure by itself"
+        )
+    if law.image is not None or law.response.shape[-1] or law.noise.offsets is not None:
+        raise ValueError(
+            "the pixels of a cube are independent, and this law shares unknowns among "
+            "them: take detector.law, or measure_spectrum for one source"
+        )
+    data, words = jnp.asarray(data), jnp.asarray(status) | law.status[0]
+    variance = law.noise.variance[0]
+    good = ~is_unknown(words)
+    weights = jnp.where(good, 1 / jnp.where(good, variance, 1.0), 0.0)
+    miss = jnp.where(good, data - law.mean[0], 0.0)
+    blocks, pulled = _normal(response, weights, miss)
+
+    # Scaled to a unit diagonal. A channel without light becomes one that knows nothing.
+    count, near = pulled.shape[1], response.near
+    power = jnp.diagonal(blocks[:, 0], axis1=-2, axis2=-1)
+    lit = power > 1e-20 * jnp.max(power)
+    scale = jnp.where(lit, 1 / jnp.sqrt(jnp.where(lit, power, 1.0)), 0.0)
+    own = scale[:, :, None] * blocks[:, 0] * scale[:, None, :]
+    own = own + jnp.where(lit, 0.0, 1.0)[:, :, None] * jnp.eye(count)
+    there = jnp.where(near[..., None] >= 0, scale[near], 0.0)
+    shared = scale[:, None, :, None] * blocks[:, 1:] * there[:, :, None, :]
+    # A lenslet whose channels no pixel tells apart leaves the fit.
+    root = jnp.linalg.cholesky(own)
+    apart = jnp.all(jnp.isfinite(root), axis=(1, 2))
+    root = jnp.where(apart[:, None, None], root, jnp.eye(count))
+    pair = apart[:, None] & (near >= 0) & apart[near]
+    shared = jnp.where(pair[:, :, None, None], shared, 0.0)
+    own = jnp.where(apart[:, None, None], own, jnp.eye(count))
+    known = lit & apart[:, None]
+
+    def apply(x):
+        others = jnp.einsum("lmcd,lmd->lc", shared, x[near])
+        return jnp.einsum("lcd,ld->lc", own, x) + others
+
+    def undo(root, x):
+        """Solve for each lenslet by itself."""
+        return jax.vmap(lambda r, b: jax.scipy.linalg.cho_solve((r, True), b))(root, x)
+
+    # How the solver gets to its answer has no slope.
+    guess = partial(undo, jax.lax.stop_gradient(root))
+    layout = jax.ShapeDtypeStruct(pulled.shape, pulled.dtype)
+    normal, near_enough = (
+        lx.FunctionLinearOperator(f, layout, lx.positive_semidefinite_tag)
+        for f in (apply, guess)
+    )
+    right = jnp.where(known, scale * pulled, 0.0)
+    found = lx.linear_solve(
+        normal,
+        right,
+        lx.CG(rtol=_SOLVED, atol=_SOLVED),
+        options=dict(
+            preconditioner=near_enough, y0=guess(jax.lax.stop_gradient(right))
+        ),
+    ).value
+
+    alone = undo(root, jnp.broadcast_to(jnp.eye(count), own.shape))
+    spread = _with_strong(response, own, shared) if response.strong else alone
+    variance = jnp.diagonal(spread, axis1=-2, axis2=-1)
+    known = known & (variance < _OPEN)
+    loss = jnp.sqrt(variance / jnp.diagonal(alone, axis1=-2, axis2=-1))
+    pair = known[:, :, None] & known[:, None, :]
+    covariance = scale[:, :, None] * spread * scale[:, None, :]
+    nothing = jnp.where(jnp.eye(count) > 0, jnp.inf, 0.0)
+    covariance = jnp.where(pair, covariance, nothing)
+
+    side = response.n_lenslets
+
+    def lay(values, empty):
+        """Put the values of the entries on the image of the array, (C, n, n)."""
+        whole = jnp.full((side**2, count), empty)
+        whole = whole.at[response.lenslets].set(jnp.where(known, values, empty))
+        return whole.T.reshape(count, side, side)
+
+    whole = jnp.broadcast_to(nothing, (side**2, count, count))
+    return SpectralCube(
+        lay(scale * found, jnp.nan),
+        whole.at[response.lenslets].set(covariance).reshape(side, side, count, count),
+        lay(loss, jnp.nan),
+        lay(jnp.zeros(known.shape, jnp.int32), PIXEL_UNKNOWN),
+        response.edges_nm,
+    )
+
+
+def _with_strong(response, own, shared):
+    """Return the covariance of each lenslet with its strong neighbors free.
+
+    What lies beyond them is held, which is off by the fourth power of what two spectra
+    share.
+    """
+    steps, count = response.steps[: response.strong], own.shape[-1]
+    members = ((0, 0), *steps)
+    place = {step: k for k, step in enumerate(response.steps)}
+
+    def one(entry):
+        who = jnp.concatenate([entry[None], response.near[entry, : len(steps)]])
+        here = who >= 0
+        rows = []
+        for a, (aj, ai) in enumerate(members):
+            row = []
+            for b, (bj, bi) in enumerate(members):
+                if a == b:
+                    block = jnp.where(here[a], own[who[a]], jnp.eye(count))
+                elif (k := place.get((bj - aj, bi - ai))) is not None:
+                    block = jnp.where(here[a] & here[b], shared[who[a], k], 0.0)
+                else:
+                    block = jnp.zeros((count, count))
+                row.append(block)
+            rows.append(row)
+        ahead = jnp.eye(len(members) * count, count)
+        return jnp.linalg.solve(jnp.block(rows), ahead)[:count]
+
+    return jax.lax.map(one, jnp.arange(own.shape[0]), batch_size=_BATCH)

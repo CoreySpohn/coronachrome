@@ -21,7 +21,7 @@ dependencies = ["jax>=0.12.1", "equinox>=0.13.3", "lineax>=0.1.0", "numpy>=2.2",
 [project.optional-dependencies]
 dev = ["pre-commit>=3.6"]
 # The docs pages execute and draw through coronachrome.viz, so the docs extra
-# carries the viz extra.
+# carries the viz extra, and a detector.
 docs = [
     "sphinx>=7.2",
     "myst-nb>=1.0",
@@ -29,12 +29,12 @@ docs = [
     "sphinx-autoapi>=3.0",
     "ipykernel>=6.29",
     "coronachrome[viz]>=1.1.0",
+    "chargedup>=0.1.0",
 ]
 # The viz tests import matplotlib and eyepiece, so the test extra has to carry
 # the viz extra: without it those tests fail to import on a clean runner.
 test = [
     "pytest>=7.3.2",
-    "hypothesis>=6.79.1",
     "ineedvalidation>=1.1.0",
     # The budget plugin uses psutil for portable process memory readings.
     "psutil>=5.9.4",
@@ -45,11 +45,10 @@ test = [
     "pytest-fail-slow>=0.1.0",
     "hwoutils[jax]>=4.0.0",
     "coronachrome[viz]>=1.1.0",
+    "chargedup>=0.1.0",
     "physicaloptix>=5.0.0",
 ]
-# eyepiece>=0.4.0 carries PlotResult, imshow_log, imshow_diverging,
-# SourceStyles and record; hwostyle>=1.4.0 carries the semantic cmaps
-# (readouts) that coronachrome.viz reads directly.
+# hwostyle>=1.4.0 carries the semantic cmaps (readouts) that coronachrome.viz reads.
 viz = ["eyepiece>=1.0.0", "hwostyle>=1.4.0", "matplotlib>=3.11"]
 
 [project.urls]
@@ -109,5 +108,5 @@ python-version = "3.11"
 include = ["src/coronachrome"]
 
 [tool.codespell]
-# "lod" is the lambda/D grid unit name; "COO" is the coordinate sparse format.
-ignore-words-list = "lod,coo"
+# "lod" is the lambda/D grid unit name.
+ignore-words-list = "lod"
