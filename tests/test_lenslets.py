@@ -230,7 +230,7 @@ def test_the_calibration_has_derivatives():
         share=np.linspace(0.5, 1.0, 256).reshape(16, 16),
         spots=MeasuredSpots(table, 0.3, [600.0, 720.0]),
     )
-    grid = PixelGrid.regular((240, 260), PIXEL / 2, "arcsec")
+    grid = PixelGrid.regular((120, 140), PIXEL / 2, "arcsec")
     cells = camera.cells()
     x, y = cells.coordinates()
     data = jnp.exp(-(x**2 + y**2) / (2 * 0.014**2))

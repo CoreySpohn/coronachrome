@@ -28,6 +28,7 @@ _STRONG = 1e-3  # tol: algorithm, its square is the error in a variance
 _SOLVED = 1e-9  # tol: algorithm, in units of the error of a channel
 _OPEN = 1e10  # tol: algorithm, variance over that of a channel by itself
 """A channel beyond this is not measured: what is left of it is rounding."""
+_ROUNDING = 1e-12  # tol: algorithm, share of the largest value that is none
 _BATCH = 32
 """Lenslets whose pixels are in memory at one time."""
 
@@ -181,7 +182,7 @@ def lenslet_response(
         edges_nm = [rule.band.low_nm, *(piece[1] for piece in rule.pieces)]
     edges = np.asarray(edges_nm, float)
     weights = np.asarray(_channels(passband, edges) * jnp.asarray(gain)[:, None])
-    used = np.abs(weights) > 1e-12 * np.abs(weights).max()
+    used = np.abs(weights) > _ROUNDING * np.abs(weights).max()
     n, count = camera.n_lenslets, edges.size - 1
 
     # Where the spots of each channel lie among the recorded pixels, rows first.
@@ -446,7 +447,7 @@ def extract_cube(
     # Scaled to a unit diagonal. A channel without light becomes one that knows nothing.
     count, near = pulled.shape[1], response.near
     power = jnp.diagonal(blocks[:, 0], axis1=-2, axis2=-1)
-    lit = power > 1e-20 * jnp.max(power)
+    lit = power > _ROUNDING**2 * jnp.max(power)
     scale = jnp.where(lit, 1 / jnp.sqrt(jnp.where(lit, power, 1.0)), 0.0)
     own = scale[:, :, None] * blocks[:, 0] * scale[:, None, :]
     own = own + jnp.where(lit, 0.0, 1.0)[:, :, None] * jnp.eye(count)

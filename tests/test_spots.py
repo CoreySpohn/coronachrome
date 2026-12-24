@@ -150,22 +150,16 @@ def test_a_band_beyond_the_templates_is_refused():
         camera_of(MeasuredSpots(table, 1 / 3, [610.0, 720.0]))
 
 
-def test_the_anchors_of_a_pack_are_a_grid():
-    """Fails if templates of a pack come to another place, or if a gap is filled."""
+def test_a_pack_for_several_places_is_refused():
+    """Fails if templates come to the wrong place on the detector of a turned array."""
     along = np.linspace(-4, 4, 33)
-    wide = np.array([0.9, 1.0, 1.1, 1.2])
-    blobs = np.exp(-np.add.outer(along**2, along**2) / (2 * wide[:, None, None] ** 2))
-    anchors = np.array([[5.0, -2.0], [-5.0, 2.0], [-5.0, -2.0], [5.0, 2.0]])
-    given = dict(offsets=along, wavelengths_nm=[660.0], template_origin="centroid")
-    pack = PsfletPack(templates=blobs[:, None], field_xy=anchors, **given)
-    spots = MeasuredSpots.from_pack(pack, pitch_px=10.0)
-    np.testing.assert_array_equal(spots.field_x_px.values, [-50.0, 50.0])
-    np.testing.assert_array_equal(spots.field_y_px.values, [-20.0, 20.0])
-    peaks = np.asarray(
-        spots.templates[0, :, :, 16, 16] / spots.templates[0].sum((2, 3))
+    blob = np.exp(-np.add.outer(along**2, along**2) / 2)
+    pack = PsfletPack(
+        templates=np.stack([blob, blob])[:, None],
+        offsets=along,
+        wavelengths_nm=[660.0],
+        field_xy=[[-5.0, 0.0], [5.0, 0.0]],
+        template_origin="centroid",
     )
-    # The narrowest one has the highest peak.
-    np.testing.assert_array_equal(np.argsort(-peaks.ravel()), [1, 2, 0, 3])
-    with pytest.raises(ValueError, match="do not form a grid"):
-        pack = PsfletPack(templates=blobs[:3, None], field_xy=anchors[:3], **given)
-        MeasuredSpots.from_pack(pack, pitch_px=10.0)
+    with pytest.raises(ValueError, match="templates for 2 places"):
+        MeasuredSpots.from_pack(pack)

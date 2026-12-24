@@ -52,7 +52,7 @@ def test_a_tilted_stop_moves_the_spot(tmp_path):
     way = np.asarray(pack.centroids)[0, 0]
     np.testing.assert_allclose(way, [0.3, 0.0], atol=2e-3)
 
-    spots = MeasuredSpots.from_pack(pack, pitch_px=10.0)
+    spots = MeasuredSpots.from_pack(pack)
     # The center of the template now lies on the middle of a pixel.
     places = SpotPlaces.straight(10.0, (0.0, 20.0), 1000.0, shift_px=-way)
     band = Band(995.0, 1005.0)

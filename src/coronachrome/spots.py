@@ -17,7 +17,7 @@ from hwoutils.kernels import kaiser_sinc
 from hwoutils.leaves import HostGrid, as_float_leaf, is_concrete, require_range
 from jaxtyping import Array, ArrayLike
 from optixstuff.psflet_pack import PsfletPack
-from optixstuff.spectral import Band
+from optixstuff.spectral import Band, same_wavelength
 
 __all__ = ["AbstractSpots", "MeasuredSpots", "RoundSpots"]
 
@@ -39,6 +39,10 @@ class AbstractSpots(eqx.Module):
     The three sizes are for a whole band and not traced, because the samples of the
     detector, the nodes of a wavelength rule and the shape of arrays follow from them.
     """
+
+    @abstractmethod
+    def check_band(self, band: Band) -> None:
+        """Refuse a band in which nobody knows the shape."""
 
     @abstractmethod
     def reach_px(self, band: Band) -> float:
@@ -92,6 +96,9 @@ class RoundSpots(AbstractSpots):
 
     def _sigma(self, nm):
         return self.sigma_px * nm / self.reference_nm
+
+    def check_band(self, band):
+        """Take any band."""
 
     def reach_px(self, band):
         """Return five standard deviations at the longest wavelength."""
@@ -230,6 +237,17 @@ class MeasuredSpots(AbstractSpots):
             before, step_px, wavelengths_nm, field_x_px, field_y_px, finest=finest
         )
 
+    def check_band(self, band):
+        """Refuse a band that ends beyond the templates, unless there is only one."""
+        known, ends = self.wavelengths_nm.values, (band.low_nm, band.high_nm)
+        inside = known[0] <= ends[0] or same_wavelength(known[0], ends[0])
+        inside &= ends[1] <= known[-1] or same_wavelength(known[-1], ends[1])
+        if known.size > 1 and not inside:
+            raise ValueError(
+                f"the templates of the spots cover {known[0]:g} to {known[-1]:g} nm, "
+                f"and the band is {ends[0]:g} to {ends[1]:g} nm"
+            )
+
     def reach_px(self, band):
         """Return half the width of the templates."""
         return (self.templates.shape[-1] - 1) / 2 * self.step_px
@@ -273,36 +291,30 @@ class MeasuredSpots(AbstractSpots):
         return jax.lax.map(one, (up, across, to_x, to_y), batch_size=_BATCH)
 
     @classmethod
-    def from_pack(cls, pack: PsfletPack, pitch_px: float) -> "MeasuredSpots":
+    def from_pack(cls, pack: PsfletPack) -> "MeasuredSpots":
         """Take the templates of a pack, such as ``physicaloptix.psflet_pack`` makes.
 
         Args:
-            pack: The pack. Its field anchors, in lenslets from the middle of the array,
-                have to be the corners of a grid.
-            pitch_px: Distance between the spots of neighboring lenslets.
+            pack: The pack, for one place in the field. The places of a pack count in
+                lenslets of an array that is not turned: give those of several to
+                :meth:`from_pixels` with their places on the detector.
         """
-        anchors = np.asarray(pack.field_xy, float)
-        across, up = (np.unique(at) for at in anchors.T)
-        order = np.lexsort(anchors.T)
-        grid = np.stack(np.meshgrid(across, up), axis=-1).reshape(-1, 2)
-        if grid.shape != anchors.shape or not np.array_equal(anchors[order], grid):
-            raise ValueError("the field anchors of the pack do not form a grid")
-
-        def by_field(values):
-            values = np.asarray(values, float)[order]
-            shape = up.size, across.size, *values.shape[1:]
-            return np.moveaxis(values.reshape(shape), 2, 0)
-
+        if len(pack.field_xy) != 1:
+            raise ValueError(
+                f"the pack has templates for {len(pack.field_xy)} places in the array: "
+                "give them to MeasuredSpots.from_pixels, with places on the detector"
+            )
         offsets = np.asarray(pack.offsets, float)
-        moved = 0.0 if pack.centroids is None else by_field(pack.centroids)
+        step_px = (offsets[-1] - offsets[0]) / (offsets.size - 1)
+        moved = 0.0
+        if pack.centroids is not None:
+            moved = np.asarray(pack.centroids, float)[0][:, None, None]
         return cls.from_pixels(
-            by_field(pack.templates),
-            (offsets[-1] - offsets[0]) / (offsets.size - 1),
+            np.asarray(pack.templates, float)[0][:, None, None],
+            step_px,
             pack.wavelengths_nm.values,
-            across * pitch_px,
-            up * pitch_px,
+            center=-offsets[0] / step_px,
             moved_px=moved,
-            center=-offsets[0] / (offsets[1] - offsets[0]),
         )
 
 

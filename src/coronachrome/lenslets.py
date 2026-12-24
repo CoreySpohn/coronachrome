@@ -41,10 +41,10 @@ from jaxtyping import Array, ArrayLike
 from optixstuff.camera import AbstractCamera, mark_spots, require_on_detector
 from optixstuff.grids import PixelGrid
 from optixstuff.light import Image
-from optixstuff.spectral import Band, same_wavelength
+from optixstuff.spectral import Band
 
 from coronachrome.places import SpotPlaces, lattice, rotate
-from coronachrome.spots import AbstractSpots, MeasuredSpots
+from coronachrome.spots import AbstractSpots
 
 __all__ = ["LensletSpectrograph"]
 
@@ -133,20 +133,7 @@ class LensletSpectrograph(AbstractCamera):
             raise ValueError("angle_rad is one number")
         if self.share.shape not in ((), 2 * (self.n_lenslets,)):
             raise ValueError("share is one number or has the shape (n, n) of the array")
-        if isinstance(self.spots, MeasuredSpots):
-            known = self.spots.wavelengths_nm.values
-            low, high = self.band.low_nm, self.band.high_nm
-            beyond = (
-                (low < known[0], known[0], low),
-                (known[-1] < high, known[-1], high),
-            )
-            if known.size > 1 and any(
-                out and not same_wavelength(end, edge) for out, end, edge in beyond
-            ):
-                raise ValueError(
-                    f"the templates of the spots cover {known[0]:g} to {known[-1]:g} "
-                    f"nm, and the band is {low:g} to {high:g} nm"
-                )
+        self.spots.check_band(self.band)
         if is_concrete(self):
             if not np.all(np.isfinite(self.share) & (np.asarray(self.share) >= 0)):
                 raise ValueError("share must be finite and not negative")
