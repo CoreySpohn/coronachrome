@@ -18,6 +18,7 @@ from optixstuff.spectrum import SourceResponse
 from priorities import Gaussian, GridNoise
 from scipy.special import erf
 
+from coronachrome import cube, lenslets, measure
 from coronachrome.cube import extract_cube, lenslet_response
 from coronachrome.lenslets import LensletSpectrograph
 from coronachrome.measure import measure_spectrum
@@ -286,3 +287,67 @@ def test_a_law_that_a_cube_cannot_hold_is_refused(crowded):
     )
     with pytest.raises(ValueError, match="each exposure by itself"):
         extract_cube(pair, blank, words, response)
+
+
+def test_distant_same_color_boxes():
+    """An unseen ring cannot isolate overlapping endpoints."""
+    seen = np.zeros((4, 4), bool)
+    seen[0, [0, 3]] = True
+    assert not cube._apart(np.zeros((1, 2, 4, 4)), seen, 1, (1, 1))
+
+
+def test_reciprocal_distant_neighbors():
+    """The two visible lenslets share their only pixel."""
+    response = cube.LensletResponse(
+        jnp.ones((2, 1, 1, 1)),
+        jnp.zeros((2, 1, 2), jnp.int32),
+        jnp.array([0, 3]),
+        jnp.zeros((2, 0), jnp.int32),
+        (),
+        0,
+        (600.0, 720.0),
+        4,
+        (2, 2),
+        (1, 1),
+    )
+    result = cube._with_neighbors(response, np.zeros((2, 2), int))
+    assert set(result.steps) == {(0, 3), (0, -3)}
+
+
+def test_curved_spectra_touch():
+    """Opposite parabolas touch at the origin despite separated chords."""
+    x = np.linspace(-2.0, 2.0, 33)
+    assert (
+        lenslets._closest(
+            np.stack([x, x * x], 1)[..., None], np.stack([x, -x * x], 1)[..., None]
+        )
+        == 0.0
+    )
+
+
+def test_filter_shape_against_unity():
+    """A sloped transmission changes spectral shape."""
+    plain = Passband(RULE, None, [600.0, 720.0])
+    tilted = Passband(RULE, lambda x: x / 720.0, [600.0, 720.0])
+    assert not measure._agree(plain, tilted)
+
+
+def test_extraction_omits_zero_variance():
+    """One usable pixel measures the flux even when a second has no variance."""
+    detector = IntegratingDetector(Hardware(pixel_scale_arcsec=0.01, shape=(2, 2)))
+    law = detector.law(jnp.array([[1.0, 0.0], [1.0, 1.0]]), PLAN, 0)
+    response = cube.LensletResponse(
+        jnp.ones((1, 1, 1, 2)),
+        jnp.zeros((1, 1, 2), jnp.int32),
+        jnp.array([0]),
+        jnp.zeros((1, 0), jnp.int32),
+        (),
+        0,
+        (600.0, 720.0),
+        1,
+        (2, 2),
+        (1, 2),
+    )
+    data = law.mean[0] + jnp.array([[2.0, 3.0], [0.0, 0.0]])
+    result = extract_cube(law, data, 0, response)
+    np.testing.assert_allclose(result.flux, 2.0)

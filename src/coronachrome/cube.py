@@ -1,6 +1,5 @@
 """The spectrum of every lenslet from one frame, with its errors."""
 
-import itertools
 from dataclasses import replace
 from functools import partial
 
@@ -15,6 +14,7 @@ from hwoutils.status import PIXEL_UNKNOWN, as_status, is_unknown
 from jaxtyping import Array, ArrayLike
 from optixstuff.light import BandRule, Image, Passband, as_passband
 from priorities import SetLaw
+from scipy.spatial import cKDTree
 
 from coronachrome.lenslets import LensletSpectrograph
 from coronachrome.measure import _channels
@@ -245,18 +245,18 @@ def lenslet_response(
 
 def _apart(first, seen, every, box) -> bool:
     """Return whether the boxes of every so-many-th lenslet keep off each other."""
-    n = seen.shape[0]
-    for dj, di in itertools.product(range(3), range(-2, 3)):
-        dj, di = every * dj, every * di
-        if (dj, di) <= (0, 0) or dj >= n or abs(di) >= n:
-            continue
-        here = np.s_[: n - dj, max(-di, 0) : n - max(di, 0)]
-        there = np.s_[dj:, max(di, 0) : n + min(di, 0)]
-        away = np.abs(first[..., *there] - first[..., *here])
-        clear = (away[:, 0] >= box[0]) | (away[:, 1] >= box[1])
-        if not np.all(clear | ~(seen[here] & seen[there])):
-            return False
-    return True
+    rows, columns = np.nonzero(seen)
+    color = every * (rows % every) + columns % every
+    # Lenslets of two colors lie two boxes apart on a third axis.
+    marked = (np.column_stack([channel[:, seen].T, color]) for channel in first)
+    return not any(_overlaps(starts, (*box, 0.5)).size for starts in marked)
+
+
+def _overlaps(starts, box):
+    """Return the pairs of boxes that share a pixel, (P, 2), from their first ones."""
+    # Whole numbers that differ by less than a box do so by one at least.
+    reach = 1 - 0.5 / max(box)
+    return cKDTree(starts / box).query_pairs(reach, p=np.inf, output_type="ndarray")
 
 
 @eqx.filter_jit
@@ -301,25 +301,12 @@ def _with_neighbors(response, start):
             table[on, k] = entry[to_j[on], to_i[on]]
         return table
 
-    # Every step on which two windows overlap for some pair.
-    steps, far = [], 0
-    while True:
-        far += 1
-        ring = [
-            step
-            for step in itertools.product(range(-far, far + 1), repeat=2)
-            if max(map(abs, step)) == far
-        ]
-        found = []
-        for step, to in zip(ring, entries(ring).T, strict=True):
-            pair = to >= 0
-            away = np.abs(start[to[pair]] - start[pair])
-            if np.any(np.all(away < response.window, axis=1)):
-                found.append(step)
-        steps += found
-        if not found:
-            break
-    if not steps:
+    # Every step on which two windows overlap for some pair, and its reverse. They are
+    # sorted, so the reverse of a step is as far from the other end.
+    one, two = _overlaps(start, response.window).T
+    away = np.stack([j[two] - j[one], i[two] - i[one]], axis=1)
+    steps = np.unique(np.concatenate([away, -away]), axis=0)
+    if not steps.size:
         return response
     some = np.unique(np.linspace(0, lenslets.size - 1, 256).astype(int))
     near = entries(steps)
@@ -330,11 +317,12 @@ def _with_neighbors(response, start):
     there = np.where(near[some, :, None] >= 0, scale[near[some]], 0.0)
     shared = np.abs(blocks[:, 1:]) * scale[some, None, :, None] * there[:, :, None]
     shared = shared.max(axis=(0, 2, 3))
+    shared = np.maximum(shared, shared[::-1])
     order = [int(k) for k in np.argsort(-shared) if shared[k] > _SEEN]
     return replace(
         response,
         near=jnp.asarray(near[:, order]),
-        steps=tuple(steps[k] for k in order),
+        steps=tuple(map(tuple, steps[order].tolist())),
         strong=int(np.sum(shared > _STRONG)),
     )
 
@@ -439,7 +427,7 @@ def extract_cube(
         )
     data, words = jnp.asarray(data), jnp.asarray(status) | law.status[0]
     variance = law.noise.variance[0]
-    good = ~is_unknown(words)
+    good = ~is_unknown(words) & jnp.isfinite(variance) & (variance > 0)
     weights = jnp.where(good, 1 / jnp.where(good, variance, 1.0), 0.0)
     miss = jnp.where(good, data - law.mean[0], 0.0)
     blocks, pulled = _normal(response, weights, miss)

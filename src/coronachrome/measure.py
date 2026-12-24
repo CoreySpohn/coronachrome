@@ -206,12 +206,14 @@ def _agree(one: Passband, other: Passband) -> bool:
     ):
         return False
     # The scale of the curve is in the images. Numbers that are traced are not compared.
-    at = jnp.asarray(one.breaks_nm.values)
-    curves = [x.curve(at) for x in (one, other) if x.curve is not None]
+    at = jnp.asarray(np.union1d(one.breaks_nm.values, one.nodes_nm))
+    curves = [
+        x.curve(at) if x.curve is not None else jnp.ones_like(at) for x in (one, other)
+    ]
     if not is_concrete(curves):
         return True
     shapes = [np.asarray(curve) / np.max(curve) for curve in curves]
-    return len(shapes) == 0 or bool(np.all(same(shapes[0], shapes[-1])))
+    return bool(np.all(same(shapes[0], shapes[-1])))
 
 
 def _channels(passband, edges) -> Array:

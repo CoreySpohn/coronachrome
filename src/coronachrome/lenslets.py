@@ -329,12 +329,14 @@ class LensletSpectrograph(AbstractCamera):
 
 
 def _closest(points, path) -> float:
-    """Return how close points of some spectra come to the chord of others.
+    """Return how close points of some spectra come to the paths of others.
 
-    Both have the shape (P, 2, S), with the ends of each spectrum first and last.
+    Both have the shape (P, 2, S). A path is taken as straight between every fourth
+    point of it, which leaves out one part in 64 of its bend.
     """
-    start, along = path[0], path[-1] - path[0]
+    path = path[::4]
+    start, along = path[:-1, None], np.diff(path, axis=0)[:, None]
     away = points[::2] - start
-    part = np.sum(away * along, axis=1) / np.sum(along**2, axis=0)
-    left = away - np.clip(part, 0, 1)[:, None] * along
-    return float(np.sqrt(np.sum(left**2, axis=1)).min())
+    part = np.sum(away * along, axis=2) / np.sum(along**2, axis=2)
+    left = away - np.clip(part, 0, 1)[:, :, None] * along
+    return float(np.sqrt(np.sum(left**2, axis=2)).min())
