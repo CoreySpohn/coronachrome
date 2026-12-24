@@ -120,11 +120,10 @@ detector. coronachrome provides an estimate and its uncertainty:
 ## Detector and precision
 
 `forward_spmv` preserves the input quantity. For electron count observations,
-noise comes from the optixstuff detector's `mean_and_variance` and `draw`, with
-an observer-supplied `FramePlan`. `detector_statistics` sums electron `Rates`
-source bands before calling detector moments, so each physical detector pixel
-pays dark, CIC and read noise once. It returns Images of counts and variance. No
-local detector noise law is used.
+noise comes from a `chargedup` detector. `forward_spmv` sums the source bands
+on the pixels they share, so the rate times the exposure time is the charge of
+one read, and each physical detector pixel pays dark, CIC and read noise once.
+No local detector noise law is used.
 
 Run the stack with JAX double precision enabled. An oversampled spectrum
 (more wavelengths than the micro-spectrum resolves) makes neighboring

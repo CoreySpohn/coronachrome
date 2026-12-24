@@ -1,16 +1,11 @@
 """coronachrome: a JAX lenslet-IFS forward model for HWO."""
 
 from coronachrome.build import build_ir
-from coronachrome.extract import (
-    detector_statistics,
-    extract_spectra,
-    spectrum_covariance,
-)
+from coronachrome.extract import extract_spectra, spectrum_covariance
 from coronachrome.grids import LensletLayout
 from coronachrome.ir import SpatialChannelIR
 from coronachrome.lenslets import LensletSpectrograph
 from coronachrome.measure import measure_spectrum
-from coronachrome.observation import observe
 from coronachrome.render import IFSRenderer, spatial_sample
 from coronachrome.spectral import (
     n_nyquist_channels,
@@ -28,11 +23,9 @@ __all__ = [
     "SpatialChannelIR",
     "analytic_psflet_pack",
     "build_ir",
-    "detector_statistics",
     "extract_spectra",
     "measure_spectrum",
     "n_nyquist_channels",
-    "observe",
     "spatial_sample",
     "spectral_grid",
     "spectrum_covariance",

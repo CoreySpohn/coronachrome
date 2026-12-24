@@ -1,7 +1,6 @@
 """Tests for spectral extraction from a dispersed IFS detector image."""
 
 import equinox as eqx
-import ineedvalidation as vv
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -11,17 +10,12 @@ from hwoutils.numerics import COARSEST
 from hwoutils.precision import PrecisionError
 from hwoutils.testbudget.compiles import compile_count, install
 from hwoutils.testing import ulps
-from optixstuff.detector import Detector
 from optixstuff.disperser import LensletDisperser
-from optixstuff.exposure import FramePlan
 from optixstuff.grids import Measure
-from optixstuff.rates import Rates
-from optixstuff.spectral import Band, Quadrature
-from optixstuff.status import NONFINITE
+from optixstuff.spectral import Band
 
 from coronachrome.build import build_ir, detector_centroids
 from coronachrome.extract import (
-    detector_statistics,
     extract_spectra,
     spectrum_covariance,
 )
@@ -244,15 +238,12 @@ def test_covariance_montecarlo_coverage():
     assert np.allclose(emp, pred, atol=0.15 * float(np.max(np.diag(pred))))
 
 
-@vv.case("ifs-noise-seam", "code-verification")
-@vv.seam("optixstuff", "coronachrome")
-def test_detector_variance_one_lenslet_one_band():
-    """Fails if detector noise is duplicated or count variance becomes a rate.
+def test_one_scalar_solve_returns_the_pixel_value_and_its_variance():
+    """Fails if a pixel weight is not used as the inverse variance of that pixel.
 
-    Exact algebra: half=0 puts H=1 in one pixel. Source 3+2 e/s, two 4s
-    frames, dark .5 e/pix/s, CIC .25 e/pix/frame, F2=2, read=3 e RMS:
-    mean=44.5 e; variance=2*44.5+2*9=107 e^2. GLS variance is 107.
-    Tolerance is 32 eps for one scalar solve, not a noise realization.
+    Exact algebra: half=0 puts H=1 in one pixel, so the extracted value is the
+    pixel value and its GLS variance is the variance of the pixel. Tolerance is
+    32 eps for one scalar solve.
     """
     disperser = LensletDisperser(
         pitch_m=130e-6,
@@ -270,25 +261,7 @@ def test_detector_variance_one_lenslet_one_band():
         detector_shape=(3, 3),
     )
     r = IFSRenderer(build_ir(disperser, (Band(650, 670),), sky_grid((5, 5)), half=0))
-    det = Detector(
-        pixel_scale_arcsec=0.1,
-        shape=(3, 3),
-        dark_current_e_per_pixel_s=0.5,
-        clock_induced_charge_e_per_pixel_frame=0.25,
-        read_noise_e_rms=3.0,
-        excess_noise_factor_sq=2.0,
-    )
-    # Two source-band contributions illuminate the same physical pixel.
-    rates = Rates(
-        (Band(650, 660), Band(660, 670)),
-        "electron",
-        planet=jnp.zeros((2, 3, 3)).at[0, 1, 1].set(3.0).at[1, 1, 1].set(2.0),
-    )
-    plan = FramePlan(4.0, 2)
-    mean, variance = detector_statistics(r, det, rates, plan)
-    weights = r.detector_image(1 / variance.data, "1/e^2")
-    assert mean.quantity == "e" and variance.quantity == "e^2"
-    assert mean.data[1, 1] == 44.5 and variance.data[1, 1] == 107.0
+    weights = r.detector_image(jnp.full((3, 3), 1.0 / 107.0), "1/e^2")
     cov = spectrum_covariance(r, weights=weights, channels=jnp.array([0]))
     assert jnp.allclose(cov[0, 0, 0], 107.0, rtol=7e-15, atol=0)
     signal = r.detector_image(jnp.zeros((3, 3)).at[1, 1].set(40.0), "e")
@@ -296,60 +269,6 @@ def test_detector_variance_one_lenslet_one_band():
     assert fitted.grid == r.ir.lenslet_grid and fitted.measure == Measure.integral()
     assert fitted.quantity == "e"
     assert jnp.allclose(fitted.data[0, 0, 0], 40.0, rtol=7e-15, atol=0)
-
-
-@pytest.fixture(scope="module")
-def detector_setup():
-    """A shared detector and exposure for testing per-pixel statistics."""
-    renderer, _ = make_renderer(n=1, n_bands=2, fp=(4, 4))
-    detector = Detector(
-        pixel_scale_arcsec=0.1,
-        shape=renderer.ir.det_shape,
-        dark_current_e_per_pixel_s=0.5,
-        read_noise_e_rms=3.0,
-    )
-    return renderer, detector, FramePlan(4.0, 2)
-
-
-@pytest.mark.parametrize(
-    ("kind", "message"),
-    [
-        ("photon", "photon"),
-        ("spectral", "integrate over the bands first"),
-        ("aperture", "n_pix"),
-        ("variance_aperture", "n_pix"),
-        ("status", "status"),
-        ("supported", "support"),
-        ("frame", "frame"),
-    ],
-)
-def test_detector_statistics_refuses_invalid_rates(detector_setup, kind, message):
-    """The detector accepts per-pixel band-integrated electrons."""
-    renderer, detector, plan = detector_setup
-    bands = renderer.ir.bands
-    sampling = Quadrature.build(bands) if kind == "spectral" else bands
-    leading = sampling.nodes_nm.shape if kind == "spectral" else (len(bands),)
-    rates = Rates(
-        sampling,
-        "photon" if kind == "photon" else "electron",
-        planet=jnp.ones((*leading, *detector.shape)),
-        n_pix=1 if kind == "aperture" else None,
-        status=NONFINITE if kind == "status" else 0,
-        supported=jnp.zeros((*leading, *detector.shape), bool)
-        if kind == "supported"
-        else None,
-        frame="detector" if kind == "frame" else "raw",
-        variance=Rates(bands, "electron", n_pix=1)
-        if kind == "variance_aperture"
-        else None,
-    )
-    with pytest.raises(ValueError, match=message):
-        detector_statistics(renderer, detector, rates, plan)
-    if kind == "status":
-        with pytest.raises(eqx.EquinoxRuntimeError, match=message):
-            jax.block_until_ready(
-                eqx.filter_jit(detector_statistics)(renderer, detector, rates, plan)
-            )
 
 
 def _edgemake_renderer(xc, half, sigma=0.7):
