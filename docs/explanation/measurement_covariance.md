@@ -31,10 +31,11 @@ dim one, and a dim one beside a bright one.
 
 ## When two spectra cannot be told apart
 
-Two spectra side by side share pixels. If the spots of the two share the part $r$ of their light, the
-error of each is $1 / \sqrt{1 - r^2}$ times what it would be alone. For round spots with a standard
-deviation of $\sigma$ at a distance $d$, $r = \exp(-d^2 / 4 \sigma^2)$. For spots that are 2 pixels wide
-at half of their height, pixel included:
+Two spectra side by side share pixels. Let $r$ be the overlap of their spots: the sum of their product
+over the pixels, divided by that of a spot with itself. Under even noise the error of each spectrum is
+$1 / \sqrt{1 - r^2}$ times what it would be alone. For round spots with a standard deviation of $\sigma$
+at a distance $d$, $r = \exp(-d^2 / 4 \sigma^2)$. For spots that are 2 pixels wide at half of their
+height, to which the pixels add a little width:
 
 | Distance in pixels | 6 | 3 | 2.2 | 1.5 | 1 | 0.5 |
 |---|---|---|---|---|---|---|
