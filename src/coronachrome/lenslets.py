@@ -234,8 +234,7 @@ class LensletSpectrograph(AbstractCamera):
         """Return the light that falls on every lenslet, and the marks of what it read.
 
         A short read (:class:`hwoutils.ShortRead`) gives the density between the
-        samples, and four by four points integrate it over a lenslet, to 5e-6 of the
-        mean for a fringe at ``_CYCLES``.
+        samples, and a Gauss rule resolves fringes up to the cutoff across its side.
 
         Args:
             data: Density per square arcsec on ``cells()``, shape (..., ny, nx).
@@ -247,7 +246,8 @@ class LensletSpectrograph(AbstractCamera):
         """
         cells = self.cells()
         read = ShortRead(_CYCLES, cells.shape, **_READ)
-        points, shares = np.polynomial.legendre.leggauss(4)
+        # Allow four nodes for the first half wave and two per extra half wave.
+        points, shares = np.polynomial.legendre.leggauss(max(4, self.samples + 2))
         shares = np.outer(shares, shares).ravel() / 4
         u, v = (axis.ravel() / 2 for axis in np.meshgrid(points, points))
         inner = rotate(u, v, self.angle_rad)
