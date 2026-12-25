@@ -41,7 +41,10 @@ def test_a_trace_lies_on_its_spectrum():
 
 
 def test_a_spectrum_is_drawn_with_its_errors():
-    """Fails if an unknown channel is drawn, or if a covariance passes for an error."""
+    """Fails if an unknown channel is drawn, or if a covariance passes for an error.
+
+    A point is as wide as its channel.
+    """
     covariance = np.zeros((2, 2, 3, 3)) + np.diag([4.0, 9.0, 16.0])
     covariance[1, 0, 0, 1] = covariance[1, 0, 1, 0] = -3.0
     flux = jnp.arange(12.0).reshape(3, 2, 2)
@@ -53,6 +56,8 @@ def test_a_spectrum_is_drawn_with_its_errors():
     np.testing.assert_array_equal(points.get_xydata(), [[620.0, 2.0], [660.0, 6.0]])
     ends = np.array(bars[1].get_segments())[:, :, 1]
     np.testing.assert_array_equal(ends, [[0.0, 4.0], [3.0, 9.0]])
+    ends = np.array(bars[0].get_segments())[:, :, 0]
+    np.testing.assert_array_equal(ends, [[600.0, 640.0], [640.0, 680.0]])
     drawn = viz.plot_channel_covariance(cube.covariance[1, 0], cube.edges_nm)
     np.testing.assert_allclose(drawn.artists["image"].get_array()[0, 1], -0.5)
     with pytest.raises(ValueError, match="that of one lenslet"):
