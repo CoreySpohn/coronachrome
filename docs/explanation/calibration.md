@@ -118,7 +118,8 @@ The software of CHARIS and CRISPY keeps most of this. For CRISPY the parts are:
 | spots | `hires_psflets_lam*.fits` | (regions in y, regions in x, 42, 42), three samples per pixel, the place of the spot at sample `N // 2` |
 | shares | `lenslet_flat.fits` | (108, 108), lenslet `[i, j]`: transpose it |
 
-```python
+% Not run: it reads the files of an instrument.
+```python notest
 nm, x_px, y_px = read_lamsol("lamsol.dat", n_lenslets=108, axis_px=(527.5, 515.5))
 beside = (abs(x_px) > 520) | (abs(y_px) > 508)  # lenslets that the detector never saw
 places = SpotPlaces.from_centroids(
