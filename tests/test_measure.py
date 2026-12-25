@@ -2,6 +2,7 @@
 
 import math
 from dataclasses import replace
+from types import SimpleNamespace
 
 import ineedvalidation as vv
 import jax
@@ -332,6 +333,9 @@ def test_each_exposure_has_its_own_response(bench):
             for wrong in ([], sources * 2):
                 with pytest.raises(ValueError, match="one per exposure"):
                     measure_spectrum(law, data, law.status, wrong, **given)
+            visit = SimpleNamespace(pixels=law)
+            with pytest.raises(TypeError, match=r"joint\.pixels"):
+                measure_spectrum(visit, data, law.status, sources, **given)
         return only(fitted).factor
 
     both, sum_ = fit(0, 1).gaussian(), fit(0).add(fit(1)).gaussian()
