@@ -37,6 +37,7 @@ from hwoutils.leaves import as_float_leaf, is_concrete, require_range
 from hwoutils.numerics import same
 from hwoutils.precision import require_float64
 from hwoutils.short_read import ShortRead
+from hwoutils.status import PIXEL_UNKNOWN
 from jaxtyping import Array, ArrayLike
 from optixstuff.camera import AbstractCamera, mark_spots, require_on_detector
 from optixstuff.grids import PixelGrid
@@ -234,8 +235,7 @@ class LensletSpectrograph(AbstractCamera):
         """Return the light that falls on every lenslet, and the marks of what it read.
 
         A short read (:class:`hwoutils.ShortRead`) gives the density between the
-        samples, and four by four points integrate it over a lenslet, to 5e-6 of the
-        mean for a fringe at ``_CYCLES``.
+        samples, and a Gauss rule resolves fringes up to the cutoff across its side.
 
         Args:
             data: Density per square arcsec on ``cells()``, shape (..., ny, nx).
@@ -247,7 +247,8 @@ class LensletSpectrograph(AbstractCamera):
         """
         cells = self.cells()
         read = ShortRead(_CYCLES, cells.shape, **_READ)
-        points, shares = np.polynomial.legendre.leggauss(4)
+        # Allow four nodes for the first half wave and two per extra half wave.
+        points, shares = np.polynomial.legendre.leggauss(max(4, self.samples + 2))
         shares = np.outer(shares, shares).ravel() / 4
         u, v = (axis.ravel() / 2 for axis in np.meshgrid(points, points))
         inner = rotate(u, v, self.angle_rad)
@@ -274,6 +275,10 @@ class LensletSpectrograph(AbstractCamera):
             at_y, at_x = jnp.clip(at_y, 0, ny - 1), jnp.clip(at_x, 0, nx - 1)
             return values[..., at_y[:, :, None], at_x[:, None, :]]
 
+        # A nonfinite sample would contaminate even distant pixels in the filter.
+        finite = jnp.isfinite(data)
+        status = status | jnp.where(finite, 0, PIXEL_UNKNOWN)
+        data = jnp.where(finite, data, 0.0)
         words = jnp.bitwise_or.reduce(window(status, _SPOILED), axis=(-2, -1))
         light = jnp.einsum("...lji,lji->...l", window(read.filtered(data), 0), weights)
         light = light * self.pitch_arcsec**2

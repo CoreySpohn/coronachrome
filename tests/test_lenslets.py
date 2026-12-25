@@ -224,6 +224,18 @@ def test_a_detector_of_another_scale_is_refused():
         LENSLETS.check_detector(PixelGrid.regular((rows, columns), PIXEL, "arcsec"))
 
 
+def test_collection_keeps_missing_light_local():
+    """Fails if one missing sample spoils a distant lenslet, within the 3e-5 floor."""
+    cells = LENSLETS.cells()
+    sky = jnp.ones(cells.shape)
+    mid = cells.shape[0] // 2
+    flux, words = LENSLETS.collect(
+        sky.at[mid, mid].set(jnp.nan), jnp.zeros(cells.shape, jnp.int32)
+    )
+    assert words[8, 8] != 0 and words[0, 0] == 0
+    np.testing.assert_allclose(flux[0, 0] / LENSLETS.pitch_arcsec**2, 1.0, atol=3e-5)
+
+
 def test_a_lenslet_that_passes_nothing_may_lie_anywhere():
     """Fails if an array larger than its detector is refused, or its dark part marked.
 
@@ -286,3 +298,16 @@ def test_the_calibration_has_derivatives():
         peak = float(jnp.max(jnp.abs(difference)))
         assert peak > 0
         np.testing.assert_allclose(slope, difference, atol=1e-6 * peak)
+
+
+@vv.case("lenslet-collection", "code-verification")
+def test_a_lenslet_covering_two_periods():
+    """Fails if a wide lenslet aliases a fringe into the mean (3e-5 as above)."""
+    camera = replace(
+        LENSLETS, n_lenslets=3, samples=8, angle_rad=0.0, band=Band(655.0, 665.0)
+    )
+    cells = camera.cells()
+    x, _ = cells.coordinates()
+    sky = 1 + jnp.cos(4 * jnp.pi * x / camera.pitch_arcsec)
+    flux, _ = camera.collect(sky, jnp.zeros(cells.shape, jnp.int32))
+    np.testing.assert_allclose(flux / camera.pitch_arcsec**2, 1.0, atol=3e-5)
