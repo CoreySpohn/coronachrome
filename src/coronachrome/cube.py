@@ -8,6 +8,7 @@ import jax
 import jax.numpy as jnp
 import lineax as lx
 import numpy as np
+from hwoutils import linalg
 from hwoutils.leaves import as_float_leaf, is_concrete
 from hwoutils.precision import require_float64
 from hwoutils.status import PIXEL_UNKNOWN, as_status, is_unknown
@@ -448,14 +449,14 @@ def extract_cube(
     own = own + jnp.where(lit, 0.0, 1.0)[:, :, None] * jnp.eye(count)
     there = jnp.where(near[..., None] >= 0, scale[near], 0.0)
     shared = scale[:, None, :, None] * blocks[:, 1:] * there[:, :, None, :]
-    # A lenslet whose channels no pixel tells apart leaves the fit.
+    # A masked lenslet can still contribute a measurable sum to a neighbor.
+    # Fix only its null space to zero, leaving that sum free in the fit.
+    values, vectors = linalg.eigh(jax.lax.stop_gradient(own))
+    null = values <= _ROUNDING * values[:, -1:]
+    unseen = jnp.where(null[:, None, :], vectors, 0.0)
+    own = own + unseen @ unseen.swapaxes(-1, -2)
     root = jnp.linalg.cholesky(own)
-    apart = jnp.all(jnp.isfinite(root), axis=(1, 2))
-    root = jnp.where(apart[:, None, None], root, jnp.eye(count))
-    pair = apart[:, None] & (near >= 0) & apart[near]
-    shared = jnp.where(pair[:, :, None, None], shared, 0.0)
-    own = jnp.where(apart[:, None, None], own, jnp.eye(count))
-    known = lit & apart[:, None]
+    known = lit & ~jnp.any(null, axis=1)[:, None]
 
     def apply(x):
         others = jnp.einsum("lmcd,lmd->lc", shared, x[near])
@@ -472,7 +473,7 @@ def extract_cube(
         lx.FunctionLinearOperator(f, layout, lx.positive_semidefinite_tag)
         for f in (apply, guess)
     )
-    right = jnp.where(known, scale * pulled, 0.0)
+    right = jnp.where(lit, scale * pulled, 0.0)
     found = lx.linear_solve(
         normal,
         right,
@@ -485,7 +486,10 @@ def extract_cube(
     alone = undo(root, jnp.broadcast_to(jnp.eye(count), own.shape))
     spread = _with_strong(response, own, shared) if response.strong else alone
     variance = jnp.diagonal(spread, axis1=-2, axis2=-1)
-    known = known & (variance < _OPEN)
+    # Masking can make even a formerly weak pair indistinguishable. Its
+    # two-column variance 1 / (1 - r**2) bounds the full one from below.
+    lost = jnp.any(1 - shared**2 <= 1 / _OPEN, axis=(1, 3))
+    known = known & ~lost & (variance > 0) & (variance < _OPEN)
     loss = jnp.sqrt(variance / jnp.diagonal(alone, axis1=-2, axis2=-1))
     pair = known[:, :, None] & known[:, None, :]
     covariance = scale[:, :, None] * spread * scale[:, None, :]

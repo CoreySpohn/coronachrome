@@ -351,3 +351,43 @@ def test_extraction_omits_zero_variance():
     data = law.mean[0] + jnp.array([[2.0, 3.0], [0.0, 0.0]])
     result = extract_cube(law, data, 0, response)
     np.testing.assert_allclose(result.flux, 2.0)
+
+
+@vv.case("cube-likelihood", "code-verification")
+@pytest.mark.parametrize("across", [False, True])
+def test_masked_channels(across):
+    """Fails if a lost channel contaminates a neighbor or gets a finite error.
+
+    The fourth pixel distinguishes two channels, either of the same lenslet
+    or of different ones. After its loss the second pixel still measures
+    the other lenslet alone in the first case, to solver tolerance.
+    """
+    detector = IntegratingDetector(Hardware(pixel_scale_arcsec=0.01, shape=(2, 4)))
+    law = detector.law(jnp.ones((2, 4)), PLAN, 0)
+    if across:
+        # A tiny wing becomes the only light of this channel.
+        rows = [[1, 0, 0, 0], [0, 1, 0, 0], [0.0005, 0, 0, 1], [0, 0, 1, 0]]
+    else:
+        rows = [[1, 0, 0, 0], [1, 0, 0, 1], [0.5, 1, 0, 0], [0, 0, 1, 0]]
+    response = cube.LensletResponse(
+        jnp.asarray(rows).reshape(2, 2, 1, 4),
+        jnp.zeros((2, 2, 2), jnp.int32),
+        jnp.array([0, 1]),
+        jnp.zeros((2, 0), jnp.int32),
+        (),
+        0,
+        (600.0, 660.0, 720.0),
+        2,
+        (2, 4),
+        (1, 4),
+    )
+    response = cube._with_neighbors(response, np.zeros((2, 2), int))
+    data = law.mean[0].at[0].add(jnp.array([4.0, 6.0, 2.0, 3.0]) @ jnp.asarray(rows))
+    words = jnp.zeros((2, 4), jnp.int32).at[0, 3].set(REJECTED)
+    result = extract_cube(law, data, words, response)
+    if across:
+        assert np.all(np.isinf(result.errors[0, 0]))
+        assert np.all(np.isnan(result.flux[0, 0]))
+    else:
+        np.testing.assert_allclose(result.flux[:, 0, 1], [2, 3], rtol=1e-8)
+        np.testing.assert_allclose(result.errors[:, 0, 1], 1, rtol=1e-8)
