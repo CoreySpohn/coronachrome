@@ -178,7 +178,7 @@ def lenslet_response(
     passband = as_passband(passband)
     rule = passband.rule
     camera.check_rule(rule)
-    camera.check_detector(detector.hardware.grid)
+    camera.check_detector(detector.array_grid)
     if edges_nm is None:
         edges_nm = [rule.band.low_nm, *(piece[1] for piece in rule.pieces)]
     edges = np.asarray(edges_nm, float)
