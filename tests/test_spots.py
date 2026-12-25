@@ -50,15 +50,17 @@ def airy_light(x, y, wide, finest):
 
 
 @vv.case("lenslet-spots", "code-verification")
-@pytest.mark.parametrize("kind", ["density", "pixels"])
-def test_an_airy_pattern_in_the_pixels(kind):
-    """Every pixel of a spot between the pixels, to 5e-4 of the brightest one.
+@pytest.mark.parametrize(("kind", "most"), [("density", 1e-5), ("pixels", 4e-5)])
+def test_an_airy_pattern_in_the_pixels(kind, most):
+    """Every pixel of a spot between the pixels, to 1e-5 of the brightest one.
 
-    A template is sampled every third of a pixel, once as the light before the pixels
-    and once as what pixels show of it. Fails if the pixel is counted twice or not at
-    all (13 percent), or if the spot is read at a wrong place between the samples.
+    A template is sampled as coarsely as is allowed, every half of a pixel, once as the
+    light before the pixels and once as what pixels show of it. Fails if the pixel is
+    counted twice or not at all (13 percent), or if a spot is read from the 8 samples
+    around a place (1 percent) or at a wrong place between them. The light that pixels
+    show beyond the end of a template is missing in what is divided out of it, 3e-5.
     """
-    finest, step = 0.7, 1 / 3
+    finest, step = 0.7, 0.5
     along = (np.arange(61) - 30) * step
     x, y = np.meshgrid(along, along)
     window = airy_light(np.zeros(1), np.zeros(1), 61 * step, finest)[0]
@@ -77,7 +79,7 @@ def test_an_airy_pattern_in_the_pixels(kind):
     pixels = np.asarray(chip.gather(image).data)
     x, y = np.meshgrid(np.arange(17) - 8.0, np.arange(15) - 7.0)
     due = airy_light(x - at[0], y - at[1], 1.0, finest)[0] / window
-    np.testing.assert_allclose(pixels, due, atol=5e-4 * due.max())
+    np.testing.assert_allclose(pixels, due, atol=most * due.max())
 
 
 @vv.case("lenslet-spots", "code-verification")

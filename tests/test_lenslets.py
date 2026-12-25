@@ -87,9 +87,9 @@ def test_the_light_of_each_lenslet():
     """A spot and a fringe over turned squares, against integrals with 20 by 20 points.
 
     Fails if a lenslet reads the wrong square, or if the reading between the samples is
-    worse than 2e-4 of the brightest lenslet. The fringe has the highest frequency that
+    worse than 3e-5 of the brightest lenslet. The fringe has the highest frequency that
     two samples allow, and lies along the lenslets, where three points per side are off
-    by 6e-4 of the mean and four by 1.3e-4.
+    by 6e-4 of the mean.
     """
     cells = LENSLETS.cells()
     width, at = 0.014, (0.006, 0.011)
@@ -113,7 +113,7 @@ def test_the_light_of_each_lenslet():
             v = j - 7.5 + points[None, :] / 2
             here = density(0.01 * (c * u - s * v), 0.01 * (s * u + c * v))
             due[j, i] = 0.01**2 / 4 * shares @ here @ shares
-        np.testing.assert_allclose(fluxes, due, atol=2e-4 * due.max())
+        np.testing.assert_allclose(fluxes, due, atol=3e-5 * due.max())
         assert not np.any(words)
 
 

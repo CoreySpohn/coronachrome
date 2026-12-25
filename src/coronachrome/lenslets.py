@@ -33,10 +33,10 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
-from hwoutils.kernels import kaiser_sinc
 from hwoutils.leaves import as_float_leaf, is_concrete, require_range
 from hwoutils.numerics import same
 from hwoutils.precision import require_float64
+from hwoutils.short_read import ShortRead
 from jaxtyping import Array, ArrayLike
 from optixstuff.camera import AbstractCamera, mark_spots, require_on_detector
 from optixstuff.grids import PixelGrid
@@ -48,14 +48,15 @@ from coronachrome.spots import AbstractSpots
 
 __all__ = ["LensletSpectrograph"]
 
-_TAPS = 8
-"""Samples on each axis that a point between them is read from."""
 _CYCLES = 0.25
 """Highest frequency in the light, in cycles per sample. The light of a lenslet is then
-right to 2e-4 of the brightest one for a point behind a round pupil or a ring, and to
-5e-4 of the mean for a fringe at this frequency."""
-_SHAPE = math.pi * _TAPS / 2 * (1 - 2 * _CYCLES)
-"""Shape of the window under which they are read."""
+right to 2e-5 of the brightest one."""
+_READ = dict(points=6, margin=5, reach=6)
+"""How the light between the samples is read. With a longer filter an unknown sample
+spoils more lenslets, and with a shorter one the light is right to 1e-4."""
+_SPOILED = 4
+"""Samples beyond those of a read whose marks it takes. What lies farther away adds up
+to 2e-5 of its light."""
 _GAP = 0.82
 """Largest gap between nodes, in periods of the finest detail of a spot. A flat spectrum
 is then smooth to 1e-3 of its height, and a line of any width is right to 4e-3."""
@@ -200,7 +201,7 @@ class LensletSpectrograph(AbstractCamera):
 
     def cells(self) -> PixelGrid:
         """Return upright samples that hold the array at any angle, and a margin."""
-        half = self.n_lenslets / math.sqrt(2) + (_TAPS / 2 + 1) / self.samples
+        half = self.n_lenslets / math.sqrt(2) + (_READ["margin"] + 0.5) / self.samples
         side = 2 * math.ceil(half * self.samples)
         return PixelGrid.regular(
             (side, side), self.pitch_arcsec / self.samples, "arcsec"
@@ -232,41 +233,50 @@ class LensletSpectrograph(AbstractCamera):
     def collect(self, data: Array, status: Array) -> tuple[Array, Array]:
         """Return the light that falls on every lenslet, and the marks of what it read.
 
-        The density between the samples is a windowed sinc series. Four by four points
-        integrate it over a lenslet, to 5e-6 of the mean for a fringe at ``_CYCLES``.
+        A short read (:class:`hwoutils.ShortRead`) gives the density between the
+        samples, and four by four points integrate it over a lenslet, to 5e-6 of the
+        mean for a fringe at ``_CYCLES``.
 
         Args:
             data: Density per square arcsec on ``cells()``, shape (..., ny, nx).
-            status: Its status words, same shape.
+            status: Its status words, same shape. A lenslet takes those of all samples
+                that are up to 7 samples from it.
 
         Returns:
             Light on the lenslets, before ``share``, and words, shape (..., n, n) each.
         """
         cells = self.cells()
+        read = ShortRead(_CYCLES, cells.shape, **_READ)
         points, shares = np.polynomial.legendre.leggauss(4)
-        shares = np.outer(shares, shares).ravel()
+        shares = np.outer(shares, shares).ravel() / 4
         u, v = (axis.ravel() / 2 for axis in np.meshgrid(points, points))
         inner = rotate(u, v, self.angle_rad)
-        diagonal = math.sqrt(2) * self.samples
-        wide = jnp.arange(_TAPS + math.ceil(diagonal), dtype=jnp.int32)
+        wide = read.points + math.ceil(math.sqrt(2) * self.samples)
 
-        def read(center, inner):
-            """Return which samples along one axis, and their weights at each point."""
-            first = jnp.ceil(center - (diagonal + _TAPS) / 2).astype(jnp.int32)
-            at = first[:, None] + wide
-            away = center[:, None, None] + self.samples * inner[:, None] - at[:, None]
-            return at, kaiser_sinc(away, _TAPS // 2, _SHAPE)
+        def near(center, inner, axis):
+            """Return the first sample of each lenslet and the weights of its points."""
+            first, weights = read.near(center[:, None] + self.samples * inner, axis)
+            start = jnp.min(first, axis=1, keepdims=True)
+            at = (first - start)[:, :, None] + jnp.arange(read.points)
+            lenslet, point = np.ogrid[: len(center), : len(shares), :1][:2]
+            empty = jnp.zeros((len(center), len(shares), wide))
+            return start, empty.at[lenslet, point, at].set(weights)
 
         x, y = map(jnp.ravel, lattice(self.n_lenslets, self.angle_rad))
-        columns, along = read(cells.center_x + self.samples * x, inner[0])
-        rows, across = read(cells.center_y + self.samples * y, inner[1])
+        columns, along = near(cells.center_x + self.samples * x, inner[0], 1)
+        rows, across = near(cells.center_y + self.samples * y, inner[1], 0)
         weights = jnp.einsum("p,lpj,lpi->lji", shares, across, along)
-        # An even sky gives every lenslet its area, to roundoff.
-        whole = jnp.sum(weights, axis=(1, 2), keepdims=True)
-        weights = weights * self.pitch_arcsec**2 / whole
-        at = (..., rows[:, :, None], columns[:, None, :])
-        words = jnp.bitwise_or.reduce(status[at], axis=(-2, -1))
-        light = jnp.einsum("...lji,lji->...l", data[at], weights)
+
+        def window(values, more):
+            """Return the samples of each lenslet, with some more on each side."""
+            at = jnp.arange(-more, wide + more)
+            (ny, nx), at_y, at_x = cells.shape, rows + at, columns + at
+            at_y, at_x = jnp.clip(at_y, 0, ny - 1), jnp.clip(at_x, 0, nx - 1)
+            return values[..., at_y[:, :, None], at_x[:, None, :]]
+
+        words = jnp.bitwise_or.reduce(window(status, _SPOILED), axis=(-2, -1))
+        light = jnp.einsum("...lji,lji->...l", window(read.filtered(data), 0), weights)
+        light = light * self.pitch_arcsec**2
         shape = *data.shape[:-2], self.n_lenslets, self.n_lenslets
         return light.reshape(shape), words.reshape(shape)
 

@@ -13,19 +13,17 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.constants import GAUSSIAN_FWHM_FACTOR
-from hwoutils.kernels import kaiser_sinc
 from hwoutils.leaves import HostGrid, as_float_leaf, is_concrete, require_range
+from hwoutils.short_read import ShortRead
 from jaxtyping import Array, ArrayLike
 from optixstuff.psflet_pack import PsfletPack
 from optixstuff.spectral import Band, same_wavelength
 
 __all__ = ["AbstractSpots", "MeasuredSpots", "RoundSpots"]
 
-_TAPS = 8
-"""Samples of a template on each axis that a point between them is read from."""
 _CYCLES = 0.35
-"""Finest detail that a template may have, in cycles per sample. It is then read to 3
-percent of its amplitude, and detail of a quarter of a cycle to 2e-3."""
+"""Finest detail that a template may have, in cycles per sample. It is then read to 1e-5
+of its amplitude."""
 _FINEST_PER_PX = 0.8
 """Finest detail that is taken from pixels, in cycles per pixel. A pixel leaves a
 quarter of it, and nothing of one cycle. A Gaussian two pixels wide holds 1e-4 there."""
@@ -159,11 +157,10 @@ class MeasuredSpots(AbstractSpots):
         axes = self.wavelengths_nm, self.field_y_px, self.field_x_px
         shape = tuple(axis.values.size for axis in axes)
         size = self.templates.shape[-1]
-        if self.templates.shape != (*shape, size, size) or size < _TAPS:
+        if self.templates.shape != (*shape, size, size):
             raise ValueError(
                 f"templates of shape {self.templates.shape} do not have the shape "
-                f"(W, Fy, Fx, N, N) with {shape} for the first three, and N of at "
-                f"least {_TAPS}"
+                f"(W, Fy, Fx, N, N) with {shape} for the first three"
             )
         for axis in axes:
             if not np.all(np.diff(axis.values) > 0):
@@ -267,24 +264,24 @@ class MeasuredSpots(AbstractSpots):
         light = jnp.sum(self.templates, axis=(-2, -1), keepdims=True)
         shapes = self.templates / (light * self.step_px**2)
         shapes = jnp.tensordot(_shares(self.wavelengths_nm, nm), shapes, (0, 0))
-        size, shape = shapes.shape[-1], math.pi * _TAPS / 2
-        shape *= 1 - 2 * self.finest * self.step_px
+        # A template holds all light of its spot, so there is none around it.
+        margin, cycles = ShortRead.margin, self.finest * self.step_px
+        shapes = jnp.pad(shapes, [(0, 0), (0, 0), (margin, margin), (margin, margin)])
+        size = shapes.shape[-1]
+        read = ShortRead(cycles, size)
+        shapes = read.filtered(shapes)
 
-        def read(rows, to):
-            """Read the first axis of (N, ...) at places along it, shape (K, ...)."""
-            at = to / self.step_px + (size - 1) / 2
-            taps = jnp.arange(1 - _TAPS // 2, 1 + _TAPS // 2)
-            taps = jnp.floor(at)[:, None].astype(jnp.int32) + taps
-            weights = kaiser_sinc(at[:, None] - taps, _TAPS // 2, shape)
-            weights = weights / jnp.sum(weights, axis=1, keepdims=True)
-            weights = jnp.where((taps >= 0) & (taps < size), weights, 0.0)
-            return jnp.einsum("kt,ktm->km", weights, rows[jnp.clip(taps, 0, size - 1)])
+        def along(rows, way):
+            """Read the first axis of (N, M) at ways from its middle, shape (K, M)."""
+            first, weights = read.near(way / self.step_px + (size - 1) / 2)
+            near = rows[first[:, None] + jnp.arange(read.points)]
+            return jnp.einsum("kt,ktm->km", weights, near)
 
         def one(spot):
             up, across, to_x, to_y = spot
             mixture = jnp.outer(up, across).ravel() @ shapes.reshape(-1, size**2)
-            rows = read(mixture.reshape(size, size), to_y)
-            return read(rows.T, to_x).T
+            rows = along(mixture.reshape(size, size), to_y)
+            return along(rows.T, to_x).T
 
         up = _shares(self.field_y_px, y_px)
         across = _shares(self.field_x_px, x_px)
