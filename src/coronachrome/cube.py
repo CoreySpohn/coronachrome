@@ -395,9 +395,12 @@ def extract_cube(
     and sky, a drift and a star image are in its errors. A cube knows of none of them.
 
     **The noise must not come from these data**: a variance read from the frame favors
-    the pixels that came out low. Take the law at the charge of a model. If there is
-    none, extract once with the law of an even frame, put ``response.frame(cube.flux)``
-    into the law, and extract once more.
+    the pixels that came out low. Take the noise at the charge of a model. If there is
+    none, extract once with ``law``, that of a dark frame, and once more with the noise
+    of the light that came out and the same mean::
+
+        model = detector.law(response.frame(cube.flux), plan, 0)
+        cube = extract_cube(replace(law, noise=model.noise), data, status, response)
 
     The noise of the pixels is taken as independent. Charge that couples to the
     neighbors makes the errors too small: by 2 percent where each of the four neighbors
@@ -406,7 +409,7 @@ def extract_cube(
     Args:
         law: The law of the frame, from ``detector.law`` of ``chargedup``. Its mean is
             what the frame holds without the light of the lenslets, such as the dark
-            charge and the offset, and what a model of it adds is measured on top.
+            charge and the offset. Light that the mean holds is missing in the cube.
         data: The recorded frame, shape (ny, nx).
         status: Its status words, same shape. An unknown pixel is left out.
         response: What :func:`lenslet_response` gives.
