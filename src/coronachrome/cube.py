@@ -399,8 +399,12 @@ def extract_cube(
     none, extract once with ``law``, that of a dark frame, and once more with the noise
     of the light that came out and the same mean::
 
-        model = detector.law(response.frame(cube.flux), plan, 0)
+        share = detector.hardware.readout.effective_time_fraction
+        model = detector.law(response.frame(cube.flux) / share, plan, 0)
         cube = extract_cube(replace(law, noise=model.noise), data, status, response)
+
+    ``frame`` is what the pixels record, and a law takes the charge that they collect:
+    a ramp of ``n`` single reads records ``1 - 1 / n`` of it.
 
     The noise of the pixels is taken as independent. Charge that couples to the
     neighbors makes the errors too small: by 2 percent where each of the four neighbors
