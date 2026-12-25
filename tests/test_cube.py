@@ -104,6 +104,9 @@ def test_the_cube_is_the_dense_least_squares_fit(crowded):
     flux = bright_and_dim()
     light = np.einsum("pcl,cl->p", columns, flux.reshape(7, 25)).reshape(SIDE)
     np.testing.assert_allclose(response.frame(flux), light, atol=1e-5 * light.max())
+    # A channel that a cube calls unknown leaves no hole in the model of its frame.
+    unknown = np.where(flux == flux.max(), np.nan, flux)
+    assert np.all(np.isfinite(response.frame(unknown)))
     law = chip.law(jnp.asarray(light), PLAN, 0)
     law = replace(law, mean=jnp.full((1, *SIDE), 40.0))
     data = np.array(chip.draw(jax.random.key(0), jnp.asarray(light), PLAN))
@@ -147,8 +150,6 @@ def test_the_cube_is_the_dense_least_squares_fit(crowded):
     assert np.isnan(cube.flux[:, 4, 0]).all() and np.all(cube.status[:, 4, 0])
     assert np.isinf(np.diag(cube.covariance[4, 0])).all()
     assert np.sum(cube.status != 0) == 7
-    # And it leaves no hole in the model that the next noise is formed at.
-    assert np.all(np.isfinite(response.frame(cube.flux)))
 
 
 @vv.case("cube-scatter", "code-verification")
