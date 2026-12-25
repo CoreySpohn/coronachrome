@@ -50,15 +50,17 @@ def airy_light(x, y, wide, finest):
 
 
 @vv.case("lenslet-spots", "code-verification")
-@pytest.mark.parametrize("kind", ["density", "pixels"])
-def test_an_airy_pattern_in_the_pixels(kind):
-    """Every pixel of a spot between the pixels, to 5e-4 of the brightest one.
+@pytest.mark.parametrize(("kind", "most"), [("density", 1e-5), ("pixels", 4e-5)])
+def test_an_airy_pattern_in_the_pixels(kind, most):
+    """Every pixel of a spot between the pixels, to 1e-5 of the brightest one.
 
-    A template is sampled every third of a pixel, once as the light before the pixels
-    and once as what pixels show of it. Fails if the pixel is counted twice or not at
-    all (13 percent), or if the spot is read at a wrong place between the samples.
+    A template is sampled as coarsely as is allowed, every half of a pixel, once as the
+    light before the pixels and once as what pixels show of it. Fails if the pixel is
+    counted twice or not at all (13 percent), or if a spot is read from the 8 samples
+    around a place (1 percent) or at a wrong place between them. The light that pixels
+    show beyond the end of a template is missing in what is divided out of it, 3e-5.
     """
-    finest, step = 0.7, 1 / 3
+    finest, step = 0.7, 0.5
     along = (np.arange(61) - 30) * step
     x, y = np.meshgrid(along, along)
     window = airy_light(np.zeros(1), np.zeros(1), 61 * step, finest)[0]
@@ -77,7 +79,7 @@ def test_an_airy_pattern_in_the_pixels(kind):
     pixels = np.asarray(chip.gather(image).data)
     x, y = np.meshgrid(np.arange(17) - 8.0, np.arange(15) - 7.0)
     due = airy_light(x - at[0], y - at[1], 1.0, finest)[0] / window
-    np.testing.assert_allclose(pixels, due, atol=5e-4 * due.max())
+    np.testing.assert_allclose(pixels, due, atol=most * due.max())
 
 
 @vv.case("lenslet-spots", "code-verification")
@@ -85,15 +87,15 @@ def test_templates_are_mixed_by_wavelength_and_place():
     """The center of the light of each spot, against the mean of its templates' centers.
 
     Each template is a Gaussian beside its place by another way along x and y. To read
-    it between its samples moves a center by 1e-4 pixels. Fails if
-    a template is turned by a quarter, if its x and y or the axes of the places are
-    exchanged, if a spot takes the nearest template, or if one beyond the outermost
-    templates is extrapolated.
+    it between its samples moves a center by 1e-4 pixels. Fails if light near the end of
+    a template is lost, if a template is turned by a quarter, if its x and y or the axes
+    of the places are exchanged, if a spot takes the nearest template, or if one beyond
+    the outermost templates is extrapolated.
     """
     step, rng = 0.25, np.random.default_rng(0)
     nm, up, across = [600.0, 720.0], [-9.0, 7.0], [-10.0, 1.0, 8.0]
     beside = rng.uniform(-1.5, 1.5, (2, 2, 3, 2))
-    along = (np.arange(65) - 32) * step
+    along = (np.arange(49) - 24) * step
     x, y = (
         np.exp(-((along - beside[..., a, None]) ** 2) / (2 * 0.9**2)) for a in (0, 1)
     )
