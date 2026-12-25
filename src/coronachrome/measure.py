@@ -69,12 +69,13 @@ def measure_spectrum(
     term: two terms would not know what they share.
 
     Args:
-        law: The law of the frames. Its mean and noise come from a model of everything
+        law: The law of the frames, ``law(sky, observatory, exposures).pixels`` of
+            ``coronagraphoto``. Its mean and noise come from a model of everything
             in them, with the sky that the response was made from. A level that is
             measured here must not be a shared value of it with a spread: hold that
             one, and the law's prior is used, or take it out of the law.
-        data: Recorded frames, shape (E, ny, nx).
-        status: Their status words, same shape.
+        data: Recorded frames, shape (E, ny, nx), as ``ordered`` of that law gives them.
+        status: Their status words, same shape, which it gives too.
         response: One per exposure, in the order of the law, as ``source_response`` of
             ``coronagraphoto.observation`` gives. A pixel that is unknown at any node is
             left out.
@@ -97,6 +98,13 @@ def measure_spectrum(
         the constant of the factor is minus infinity.
     """
     require_float64("measure_spectrum")
+    if not isinstance(law, SetLaw):
+        raise TypeError(
+            "expected the law of the pixels of one detector. With joint = law(sky, "
+            "observatory, exposures) of coronagraphoto it is joint.pixels, and "
+            "joint.ordered(frames) are the data and the status that go with it. Got "
+            f"{type(law).__name__}"
+        )
     response, shared = tuple(response), dict(shared or {})
     frames, *shape = law.mean.shape
     if len(response) != frames or any(
