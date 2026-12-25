@@ -37,6 +37,7 @@ from hwoutils.leaves import as_float_leaf, is_concrete, require_range
 from hwoutils.numerics import same
 from hwoutils.precision import require_float64
 from hwoutils.short_read import ShortRead
+from hwoutils.status import PIXEL_UNKNOWN
 from jaxtyping import Array, ArrayLike
 from optixstuff.camera import AbstractCamera, mark_spots, require_on_detector
 from optixstuff.grids import PixelGrid
@@ -274,6 +275,10 @@ class LensletSpectrograph(AbstractCamera):
             at_y, at_x = jnp.clip(at_y, 0, ny - 1), jnp.clip(at_x, 0, nx - 1)
             return values[..., at_y[:, :, None], at_x[:, None, :]]
 
+        # A nonfinite sample would contaminate even distant pixels in the filter.
+        finite = jnp.isfinite(data)
+        status = status | jnp.where(finite, 0, PIXEL_UNKNOWN)
+        data = jnp.where(finite, data, 0.0)
         words = jnp.bitwise_or.reduce(window(status, _SPOILED), axis=(-2, -1))
         light = jnp.einsum("...lji,lji->...l", window(read.filtered(data), 0), weights)
         light = light * self.pitch_arcsec**2

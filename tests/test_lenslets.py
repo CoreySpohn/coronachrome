@@ -205,6 +205,18 @@ def test_a_detector_of_another_scale_is_refused():
             LENSLETS.check_detector(grid)
 
 
+def test_collection_keeps_missing_light_local():
+    """Fails if one missing sample spoils a distant lenslet, within the 3e-5 floor."""
+    cells = LENSLETS.cells()
+    sky = jnp.ones(cells.shape)
+    mid = cells.shape[0] // 2
+    flux, words = LENSLETS.collect(
+        sky.at[mid, mid].set(jnp.nan), jnp.zeros(cells.shape, jnp.int32)
+    )
+    assert words[8, 8] != 0 and words[0, 0] == 0
+    np.testing.assert_allclose(flux[0, 0] / LENSLETS.pitch_arcsec**2, 1.0, atol=3e-5)
+
+
 def test_a_lenslet_that_passes_nothing_may_lie_anywhere():
     """Fails if an array larger than its detector is refused, or its dark part marked.
 
