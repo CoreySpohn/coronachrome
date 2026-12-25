@@ -59,17 +59,23 @@ def test_an_airy_pattern_in_the_pixels(kind, most):
     counted twice or not at all (13 percent), or if a spot is read from the 8 samples
     around a place (1 percent) or at a wrong place between them. The light that pixels
     show beyond the end of a template is missing in what is divided out of it, 3e-5.
+    What pixels show has an even number of samples about sample N // 2, as in the files
+    of CHARIS and CRISPY, and fails if that sample lies on the other side of the middle.
     """
     finest, step = 0.7, 0.5
-    along = (np.arange(61) - 30) * step
+    count = 61 if kind == "density" else 62
+    along = (np.arange(count) - count // 2) * step
     x, y = np.meshgrid(along, along)
-    window = airy_light(np.zeros(1), np.zeros(1), 61 * step, finest)[0]
+    middle = np.full(1, along.mean())
+    window = airy_light(middle, middle, count * step, finest)[0]
     if kind == "density":
         table = airy_light(x, y, 1.0, finest)[1][None, None, None]
         spots = MeasuredSpots(table, step, [660.0], finest=finest)
     else:
         table = airy_light(x, y, 1.0, finest)[0][None, None, None]
-        spots = MeasuredSpots.from_pixels(7 * table, step, [660.0], finest=finest)
+        spots = MeasuredSpots.from_pixels(
+            7 * table, step, [660.0], center=count // 2, finest=finest
+        )
     at = np.array([0.23, -0.41])
     camera = camera_of(spots, shift_px=at)
     hardware = Hardware(pixel_scale_arcsec=camera.pixel_arcsec, shape=(15, 17), qe=1.0)

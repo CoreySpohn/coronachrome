@@ -86,18 +86,19 @@ def test_the_spectrograph_keeps_the_contract(kind):
 def test_the_light_of_each_lenslet():
     """A spot and a fringe over turned squares, against integrals with 20 by 20 points.
 
-    Fails if a lenslet reads the wrong square, if the samples do not reach around the
-    corners of the array, which lie farthest out at this angle, or if the reading
-    between the samples is worse than 3e-5 of the brightest lenslet. The fringe has the
-    highest frequency that two samples allow, and lies along the lenslets, where three
-    points per side are off by 6e-4 of the mean.
+    Fails if a lenslet reads the wrong square, also one that is turned the other way, if
+    the samples do not reach around the corners of the array, which lie nearly farthest
+    out at this angle, or if the reading between the samples is worse than 3e-5 of the
+    brightest lenslet. The fringe has the highest frequency that two samples allow, and
+    lies along the lenslets, where three points per side are off by 6e-4 of the mean.
     """
-    # The spectra of a wide band would meet at this angle.
-    narrow = Band(655.0, 665.0)
-    lenslets = replace(LENSLETS, angle_rad=math.pi / 4, band=narrow)
+    # The spectra of a wide band would meet at this angle. At 45 degrees a square that
+    # is turned the other way is the same one.
+    narrow, angle = Band(655.0, 665.0), math.radians(40.0)
+    lenslets = replace(LENSLETS, angle_rad=angle, band=narrow)
     cells = lenslets.cells()
     width, at = 0.014, (0.006, 0.011)
-    c = s = math.sqrt(0.5)
+    c, s = math.cos(angle), math.sin(angle)
 
     def spot(x, y):
         away = ((x - at[0]) ** 2 + (y - at[1]) ** 2) / width**2
@@ -187,6 +188,17 @@ def places(dispersion_px, pitch_px=174 / 13):
         # and its last spot 2.18 wide. An array that is not turned has it at 13.4.
         (dict(places=places((0.0, 153.85))), "within 1.88 pixels"),
         (dict(angle_rad=0.0), "within 0.00 pixels"),
+        # Spectra 3.5 pixels apart, whose spots are 2 pixels wide at one end and 4 at
+        # the other.
+        (
+            dict(
+                places=places((0.0, 145.0)),
+                spots=MeasuredSpots(
+                    gaussians([0.85, 1.7])[:, None, None], 0.25, [600.0, 720.0]
+                ),
+            ),
+            "a spot is 4.00 pixels wide",
+        ),
     ],
 )
 def test_a_design_without_sense_is_refused(wrong, words):
@@ -197,12 +209,19 @@ def test_a_design_without_sense_is_refused(wrong, words):
 
 
 def test_a_detector_of_another_scale_is_refused():
-    """Fails if spectra that are 10 percent too long go through without a word."""
+    """Fails if spectra that are 10 percent too long go through without a word.
+
+    Or if a detector does that holds the middle of each spot and cuts the outer ones.
+    """
     LENSLETS.check_detector(PixelGrid.regular((290, 310), PIXEL, "arcsec"))
     for wrong in (0.5, 1.1, 1.001):
         grid = PixelGrid.regular((900, 900), wrong * PIXEL, "arcsec")
         with pytest.raises(ValueError, match=r"pixel_scale_arcsec=spectrograph\."):
             LENSLETS.check_detector(grid)
+    ends = [LENSLETS.spot_centers(nm) for nm in (600.0, 720.0)]
+    columns, rows = 2 * np.ceil(np.abs(ends).max((0, 2, 3)) / PIXEL).astype(int) + 1
+    with pytest.raises(ValueError, match="entrances end"):
+        LENSLETS.check_detector(PixelGrid.regular((rows, columns), PIXEL, "arcsec"))
 
 
 def test_a_lenslet_that_passes_nothing_may_lie_anywhere():

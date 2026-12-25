@@ -9,13 +9,14 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from chargedup import IntegratingDetector as Hardware
+from chargedup.counting import CountingDetector
 from chargedup.integration import IntegratingDetector
-from hwoutils.status import REJECTED
+from hwoutils.status import REJECTED, is_unknown
 from optixstuff import FramePlan
 from optixstuff.light import BandRule, Image, Passband
 from optixstuff.spectral import Band
 from optixstuff.spectrum import SourceResponse
-from priorities import Gaussian, GridNoise
+from priorities import Gaussian, GridNoise, ReadOffsets
 from scipy.special import erf
 
 from coronachrome import cube, lenslets, measure
@@ -96,8 +97,8 @@ def test_the_cube_is_the_dense_least_squares_fit(crowded):
 
     A noisy frame with bad pixels. Fluxes agree to 1e-5 of their errors. Fails if a
     neighbor is left out of the fit (some fluxes are then off by 10 errors), if the
-    share of a lenslet counts twice, if a bad pixel is read, or if the covariance is
-    that of a lenslet without neighbors.
+    share of a lenslet counts twice, if a bad pixel is read, also one that only the law
+    knows of, or if the covariance is that of a lenslet without neighbors.
     """
     _, chip, response, columns = crowded
     flux = bright_and_dim()
@@ -109,7 +110,9 @@ def test_the_cube_is_the_dense_least_squares_fit(crowded):
     words = np.zeros(SIDE, np.int32)
     words[30:33, 33], words[20, 40] = REJECTED, REJECTED
     data[words != 0] = np.nan
-    cube = extract_cube(law, data, words, response)
+    seen = np.where(np.arange(SIDE[1]) == 40, 0, words)
+    told = replace(law, status=jnp.asarray(words - seen)[None])
+    cube = extract_cube(told, data, seen, response)
 
     dense = columns.reshape(-1, 175)
     live = dense.any(axis=0)
@@ -144,6 +147,8 @@ def test_the_cube_is_the_dense_least_squares_fit(crowded):
     assert np.isnan(cube.flux[:, 4, 0]).all() and np.all(cube.status[:, 4, 0])
     assert np.isinf(np.diag(cube.covariance[4, 0])).all()
     assert np.sum(cube.status != 0) == 7
+    # And it leaves no hole in the model that the next noise is formed at.
+    assert np.all(np.isfinite(response.frame(cube.flux)))
 
 
 @vv.case("cube-scatter", "code-verification")
@@ -262,8 +267,32 @@ def test_a_source_from_the_cube_and_from_the_frame(crowded):
     np.testing.assert_allclose((found - belief.mean) / errors, 0, atol=0.3)
 
 
+def test_a_counting_detector_answers_at_the_light_that_it_holds(crowded):
+    """Fails if a pixel that is half full counts one more electron as an empty one does.
+
+    A frame counts once, so with 0.7 electrons in a pixel only exp(-0.7) of the light
+    that comes on top counts.
+    """
+    camera = crowded[0]
+    hardware = Hardware(pixel_scale_arcsec=camera.pixel_arcsec, shape=SIDE, qe=1.0)
+    chip = CountingDetector(hardware, oversample=2, em_gain=1e3, threshold_e=0.0)
+    empty, half = (
+        lenslet_response(
+            camera,
+            chip,
+            RULE,
+            RULE.weights_nm,
+            PLAN,
+            edges_nm=EDGES,
+            held=jnp.full(chip.charge_grid.shape, electrons),
+        ).boxes
+        for electrons in (0.0, 0.7)
+    )
+    np.testing.assert_allclose(half, math.exp(-0.7) * empty, rtol=1e-9)
+
+
 def test_a_law_that_a_cube_cannot_hold_is_refused(crowded):
-    """Fails if a drift that lenslets share is taken for noise of single pixels."""
+    """Fails if a drift or an offset of a line is taken for noise of single pixels."""
     _, chip, response, _ = crowded
     blank = np.zeros(SIDE)
     words = blank.astype(np.int32)
@@ -274,8 +303,10 @@ def test_a_law_that_a_cube_cannot_hold_is_refused(crowded):
         belief=Gaussian(("drift",), [0.0], [[1.0]]),
         reads=((0,),),
     )
-    with pytest.raises(ValueError, match="shares unknowns"):
-        extract_cube(drift, blank, words, response)
+    lines = replace(law, noise=replace(law.noise, offsets=ReadOffsets([1], [1], [0])))
+    for shares in (drift, lines):
+        with pytest.raises(ValueError, match="shares unknowns"):
+            extract_cube(shares, blank, words, response)
     two = jnp.ones((2, *SIDE))
     pair = replace(
         law,
@@ -297,21 +328,26 @@ def test_distant_same_color_boxes():
 
 
 def test_reciprocal_distant_neighbors():
-    """The two visible lenslets share their only pixel."""
+    """Two of 25 lenslets share their only pixel, at the two ends of one row.
+
+    Fails if a step that few lenslets have is missed, or its reverse.
+    """
+    first = np.stack([np.arange(25), np.zeros(25, int)], axis=1)
+    first[9] = first[5]
     response = cube.LensletResponse(
-        jnp.ones((2, 1, 1, 1)),
-        jnp.zeros((2, 1, 2), jnp.int32),
-        jnp.array([0, 3]),
-        jnp.zeros((2, 0), jnp.int32),
+        jnp.ones((25, 1, 1, 1)),
+        jnp.asarray(first[:, None], jnp.int32),
+        jnp.arange(25),
+        jnp.zeros((25, 0), jnp.int32),
         (),
         0,
         (600.0, 720.0),
-        4,
-        (2, 2),
+        5,
+        (25, 2),
         (1, 1),
     )
-    result = cube._with_neighbors(response, np.zeros((2, 2), int))
-    assert set(result.steps) == {(0, 3), (0, -3)}
+    result = cube._with_neighbors(response, first)
+    assert set(result.steps) == {(0, 4), (0, -4)}
 
 
 def test_curved_spectra_touch():
@@ -332,22 +368,32 @@ def test_filter_shape_against_unity():
     assert not measure._agree(plain, tilted)
 
 
-def test_extraction_omits_zero_variance():
-    """One usable pixel measures the flux even when a second has no variance."""
+def test_two_pixels_hold_what_they_can():
+    """Fails if a pixel without a variance counts, or if alike channels get numbers.
+
+    The two channels of the second cube differ by a millionth in one pixel.
+    """
     detector = IntegratingDetector(Hardware(pixel_scale_arcsec=0.01, shape=(2, 2)))
-    law = detector.law(jnp.array([[1.0, 0.0], [1.0, 1.0]]), PLAN, 0)
-    response = cube.LensletResponse(
-        jnp.ones((1, 1, 1, 2)),
-        jnp.zeros((1, 1, 2), jnp.int32),
-        jnp.array([0]),
-        jnp.zeros((1, 0), jnp.int32),
-        (),
-        0,
-        (600.0, 720.0),
-        1,
-        (2, 2),
-        (1, 2),
-    )
-    data = law.mean[0] + jnp.array([[2.0, 3.0], [0.0, 0.0]])
-    result = extract_cube(law, data, 0, response)
-    np.testing.assert_allclose(result.flux, 2.0)
+
+    def extract(charge, *channels):
+        """Return the cube of one lenslet over the first row, by its channels."""
+        count = len(channels)
+        response = cube.LensletResponse(
+            jnp.array(channels)[None, :, None],
+            jnp.zeros((1, count, 2), jnp.int32),
+            jnp.array([0]),
+            jnp.zeros((1, 0), jnp.int32),
+            (),
+            0,
+            tuple(np.linspace(600.0, 720.0, count + 1).tolist()),
+            1,
+            (2, 2),
+            (1, 2),
+        )
+        law = detector.law(jnp.array([charge, [1.0, 1.0]]), PLAN, 0)
+        data = law.mean[0] + jnp.array([[2.0, 3.0], [0.0, 0.0]])
+        return extract_cube(law, data, 0, response)
+
+    np.testing.assert_allclose(extract([1.0, 0.0], [1.0, 1.0]).flux, 2.0)
+    alike = extract([1.0, 1.0], [1.0, 1.0], [1.0, 1.0 + 1e-6])
+    assert np.isnan(alike.flux).all() and np.all(is_unknown(alike.status))

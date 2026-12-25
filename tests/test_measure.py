@@ -236,7 +236,10 @@ def test_the_errors_are_the_scatter(bench):
 
 
 def test_what_the_data_do_not_hold(bench):
-    """Fails if equal or dark channels get finite errors, or if unknown pixels count."""
+    """Fails if equal or dark channels get finite errors, or if unknown pixels count.
+
+    Channels that reach beyond the band at either end are refused.
+    """
     rule, response, basis, _, flux, pattern, _ = bench
     data = (pattern + response @ flux)[None]
     # A level that adds what the first channel adds cannot be told from it.
@@ -254,6 +257,9 @@ def test_what_the_data_do_not_hold(bench):
     assert refused.constant == -np.inf and np.all(np.isfinite(refused.rows))
     with pytest.raises(ValueError, match="not finite"):
         measure(bench, law, data).as_arrays(np.linspace(600, 720, 1201))
+    for edges in ([590.0, 660.0, 720.0], [600.0, 660.0, 730.0]):
+        with pytest.raises(ValueError, match="must lie in the band, 600 to 720 nm"):
+            measure(bench, law, data, edges_nm=edges)
     # Levels 2e-7 and 5e-8 apart are one level, and NaN stays NaN.
     known = replace(law_of(bench), belief=Gaussian(("background",), [0.0], [[0.0]]))
     for delta in (2e-7, 5e-8):
@@ -345,8 +351,11 @@ def test_a_level_is_an_unknown_unless_it_is_held(bench):
     whole = law_of(bench)
     known = replace(whole, belief=Gaussian(("background",), [0.0], [[0.0]]))
     levels = {"a.disk": pattern}
-    with pytest.raises(ValueError, match="integrates over"):
-        measure(bench, whole, data, levels=levels)
+    # Dust that differs from the pattern of the law by half a percent is the same one.
+    uneven = pattern * (1 + 0.005 * np.sin(np.indices(SHAPE)[1]))
+    for level in (pattern, uneven):
+        with pytest.raises(ValueError, match="integrates over"):
+            measure(bench, whole, data, levels={"a.disk": level})
     inside = only(measure(bench, whole, data, levels=levels, held=["a.disk"])).factor
     spectrum = measure(bench, known, data, levels=levels)
     kept = only(spectrum).factor
