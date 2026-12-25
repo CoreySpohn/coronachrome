@@ -86,14 +86,18 @@ def test_the_spectrograph_keeps_the_contract(kind):
 def test_the_light_of_each_lenslet():
     """A spot and a fringe over turned squares, against integrals with 20 by 20 points.
 
-    Fails if a lenslet reads the wrong square, or if the reading between the samples is
-    worse than 3e-5 of the brightest lenslet. The fringe has the highest frequency that
-    two samples allow, and lies along the lenslets, where three points per side are off
-    by 6e-4 of the mean.
+    Fails if a lenslet reads the wrong square, if the samples do not reach around the
+    corners of the array, which lie farthest out at this angle, or if the reading
+    between the samples is worse than 3e-5 of the brightest lenslet. The fringe has the
+    highest frequency that two samples allow, and lies along the lenslets, where three
+    points per side are off by 6e-4 of the mean.
     """
-    cells = LENSLETS.cells()
+    # The spectra of a wide band would meet at this angle.
+    narrow = Band(655.0, 665.0)
+    lenslets = replace(LENSLETS, angle_rad=math.pi / 4, band=narrow)
+    cells = lenslets.cells()
     width, at = 0.014, (0.006, 0.011)
-    c, s = math.cos(math.atan(0.5)), math.sin(math.atan(0.5))
+    c = s = math.sqrt(0.5)
 
     def spot(x, y):
         away = ((x - at[0]) ** 2 + (y - at[1]) ** 2) / width**2
@@ -106,7 +110,7 @@ def test_the_light_of_each_lenslet():
     for density in (spot, fringe):
         x, y = map(np.asarray, cells.coordinates())
         words = jnp.zeros(cells.shape, jnp.int32)
-        fluxes, words = LENSLETS.collect(jnp.asarray(density(x, y)), words)
+        fluxes, words = lenslets.collect(jnp.asarray(density(x, y)), words)
         due = np.zeros((16, 16))
         for j, i in np.ndindex(16, 16):
             u = i - 7.5 + points[:, None] / 2

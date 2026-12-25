@@ -87,15 +87,15 @@ def test_templates_are_mixed_by_wavelength_and_place():
     """The center of the light of each spot, against the mean of its templates' centers.
 
     Each template is a Gaussian beside its place by another way along x and y. To read
-    it between its samples moves a center by 1e-4 pixels. Fails if
-    a template is turned by a quarter, if its x and y or the axes of the places are
-    exchanged, if a spot takes the nearest template, or if one beyond the outermost
-    templates is extrapolated.
+    it between its samples moves a center by 1e-4 pixels. Fails if light near the end of
+    a template is lost, if a template is turned by a quarter, if its x and y or the axes
+    of the places are exchanged, if a spot takes the nearest template, or if one beyond
+    the outermost templates is extrapolated.
     """
     step, rng = 0.25, np.random.default_rng(0)
     nm, up, across = [600.0, 720.0], [-9.0, 7.0], [-10.0, 1.0, 8.0]
     beside = rng.uniform(-1.5, 1.5, (2, 2, 3, 2))
-    along = (np.arange(65) - 32) * step
+    along = (np.arange(49) - 24) * step
     x, y = (
         np.exp(-((along - beside[..., a, None]) ** 2) / (2 * 0.9**2)) for a in (0, 1)
     )
