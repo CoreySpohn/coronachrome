@@ -41,7 +41,7 @@ height, to which the pixels add a little width:
 |---|---|---|---|---|---|---|
 | Error over the error alone | 1.00 | 1.002 | 1.03 | 1.15 | 1.5 | 2.6 |
 
-At no distance the two are one spectrum, and no frame tells them apart. A
+At a distance of zero the two are one spectrum, and no frame tells them apart. A
 {class}`~coronachrome.LensletSpectrograph` refuses a design in which two spectra come closer than the
 width of a spot. `cube.loss` gives this ratio for every channel, with all neighbors at one time. A
 channel that no pixel holds, such as one on a bad column, is marked in `cube.status`. Its flux is NaN

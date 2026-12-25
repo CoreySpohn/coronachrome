@@ -86,8 +86,9 @@ out of the hardware that reads the spots, or it counts twice.
 A flat field shows every lenslet the same light, so its cube shows the shares: extract it with
 `share=1` and divide by the mean. In CHARIS the shares vary by 20 percent, and in PISCES by 8
 percent. Average several flat fields: two of PISCES at different wavelengths differ by 6 percent from
-lenslet to lenslet, because the templates and the pixels are not known better. The shares are one number per lenslet and not one per wavelength, because CHARIS found them
-the same at all wavelengths. What the prism and the filter pass at each wavelength belongs to the
+lenslet to lenslet, because the templates and the pixels are not known better. The shares are one
+number per lenslet and not one per wavelength, because CHARIS found them the same at all wavelengths
+of a mode. What the prism and the filter pass at each wavelength belongs to the
 gain of the instrument.
 
 A lenslet with a share of zero is dark. Its spectrum may lie beside the detector, as those of the
