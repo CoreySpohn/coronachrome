@@ -73,7 +73,8 @@ def measure_spectrum(
             ``coronagraphoto``. Its mean and noise come from a model of everything
             in them, with the sky that the response was made from. A level that is
             measured here must not be a shared value of it with a spread: hold that
-            one, and the law's prior is used, or take it out of the law.
+            one, and the law's prior is used, or take it out of the law. If an
+            exposure has no good pixel, take ``.for_status(status).pixels``.
         data: Recorded frames, shape (E, ny, nx), as ``ordered`` of that law gives them.
         status: Their status words, same shape, which it gives too.
         response: One per exposure, in the order of the law, as ``source_response`` of
