@@ -11,6 +11,8 @@ from jaxtyping import Array, ArrayLike
 
 __all__ = ["SpotPlaces", "lattice", "read_lamsol"]
 
+_SHORTEST_NM = 30.0  # tol: physical, below it a wavelength was given in micrometers
+
 
 def rotate(x, y, angle, *, xp=jnp):
     """Turn points about the origin by an angle in radians, from x toward y."""
@@ -140,6 +142,7 @@ class SpotPlaces(eqx.Module):
         seen = np.stack([np.asarray(x_px, float), np.asarray(y_px, float)])
         if nm.ndim != 1 or seen.shape != (2, nm.size, *2 * seen.shape[-1:]):
             raise ValueError("x_px and y_px have the shape (W, n, n), one per nm")
+        require_range("nm, and not in micrometers,", nm, _SHORTEST_NM)
         x, y = lattice(seen.shape[-1], angle_rad, xp=np)
         reference_nm = float(np.exp(np.mean(np.log(nm))))
         u = np.log(nm / reference_nm)

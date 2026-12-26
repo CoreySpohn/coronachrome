@@ -62,6 +62,9 @@ def test_a_wavelength_solution_from_its_file(tmp_path):
     np.testing.assert_allclose(speed, (ends[0] - ends[1]) / (2 * step), atol=1e-5)
     with pytest.raises(ValueError, match="coefficients open"):
         SpotPlaces.from_centroids(nm[:3], x_px[:3], y_px[:3], angle_rad=ANGLE)
+    # In micrometers the fit is as good, and every wavelength is then read far away.
+    with pytest.raises(ValueError, match="not in micrometers"):
+        SpotPlaces.from_centroids(nm / 1000, x_px, y_px, angle_rad=ANGLE)
 
 
 def test_a_night_moves_all_spots_as_a_rigid_body():
