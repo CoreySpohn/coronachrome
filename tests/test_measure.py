@@ -344,6 +344,36 @@ def test_each_exposure_has_its_own_response(bench):
     np.testing.assert_allclose(*covariances, rtol=1e-7, atol=1e-9)
 
 
+def test_the_star_counts_as_the_source_does(bench):
+    """Fails if a star that varies has another mean than the light it is held against.
+
+    Its second exposure is a tenth brighter, and so is the planet, a thousandth of it.
+    The noise there is four times that of the first, whose light therefore decides.
+    """
+    _, response, _, edges, flux, _, _ = bench
+    stars = np.array([[1.0], [1.1]]) * 1e3 * np.full(flux.size, 300.0)
+    frames = 1e-3 * np.einsum("yxq,eq->eyx", response, stars)
+    zero = np.zeros(frames.shape)
+    sigma = np.broadcast_to(np.array([3.0, 12.0])[:, None, None], frames.shape)
+    law = SetLaw(
+        zero,
+        zero.astype(np.int32),
+        GridNoise(zero + 1, sigma**2),
+        None,
+        zero[..., None][..., :0],
+        Gaussian((), jnp.zeros(0), jnp.zeros((0, 0))),
+        ((), ()),
+    )
+    sources = [
+        replace(source_of(bench, response, parent=str(i)), star=star)
+        for i, star in enumerate(stars)
+    ]
+    found = measure_spectrum(law, frames, law.status, sources, name="a", edges_nm=edges)
+    told = found.as_arrays(np.linspace(600, 720, 241))
+    ratio = told["flux_photon_per_s_m2_nm"] / told["star_flux_photon_per_s_m2_nm"]
+    np.testing.assert_allclose(ratio, 1e-3, rtol=1e-9)
+
+
 def test_a_level_is_an_unknown_unless_it_is_held(bench):
     """Fails if a level is held without a word, counts twice or counts from zero.
 

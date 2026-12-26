@@ -64,9 +64,10 @@ def measure_spectrum(
     much brighter than in the law gets errors that are too small: put the spectrum that
     was found into the sky, and measure once more.
 
-    **The source is taken as constant** over the exposures of one call. Measure epochs
-    apart and join them by ``Spectrum.add``. Give a fit the joined spectrum in one
-    term: two terms would not know what they share.
+    **The source is taken as constant** over the exposures of one call. The star that
+    the result holds is that of the exposures, each counted as much as in the spectrum.
+    Measure epochs apart and join them by ``Spectrum.add``. Give a fit the joined
+    spectrum in one term: two terms would not know what they share.
 
     Args:
         law: The law of the frames, ``law(sky, observatory, exposures).pixels`` of
@@ -158,9 +159,10 @@ def measure_spectrum(
     count = edges.size - 1
     names = (*(f"{name}.flux[{i}]" for i in range(count)), *free, *shared)
     held_flux = jnp.stack([one.held for one in response])
+    stars = jnp.stack([one.star for one in response])
     data, words = jnp.asarray(data), jnp.asarray(status) | words
-    factor, responses, misfit, pixels = _fit(
-        law, data, words, images, columns, held_flux, names
+    factor, responses, star, misfit, pixels = _fit(
+        law, data, words, images, columns, held_flux, stars, names, count
     )
     one = Measurement(
         name,
@@ -170,7 +172,7 @@ def measure_spectrum(
         edges,
         jnp.stack([each.window_s for each in response]),
         tuple(each.parent for each in response),
-        jnp.mean(jnp.stack([each.star for each in response]), axis=0),
+        star,
         held=tuple(level for level in lit if level in held),
         misfit=misfit,
         pixels=pixels,
@@ -247,10 +249,11 @@ def _box(low, high):
 
 
 @eqx.filter_jit
-def _fit(law, data, status, response, columns, held, names):
+def _fit(law, data, status, response, columns, held, stars, names, count):
     """Return the factor of the columns and what a spectrum does to it.
 
-    With them come the misfit that the columns leave, and the pixels that counted.
+    With them come the star of the exposures, the misfit that the columns leave, and the
+    pixels that counted. The first ``count`` columns are the channels.
     """
     good = ~(is_unknown(status) | is_unknown(law.status))
     columns = jnp.where(good[..., None], columns, 0.0)
@@ -271,6 +274,12 @@ def _fit(law, data, status, response, columns, held, names):
     rhs = solve @ pulled
     rows = jnp.where(seen, vectors * root, 0.0).T * size
     responses = solve.T @ (solve @ jnp.einsum("eyxi,eqyx->iq", weighed, response))
+    # The star is that of the light that was measured, so an exposure counts for it at
+    # each node by what it says there of an even spectrum.
+    even = jnp.sum(weighed[..., :count], axis=-1)
+    share = jnp.einsum("eyx,eqyx->eq", even, response)
+    share = jnp.where(jnp.sum(share, axis=0) > 0, share, 1.0)
+    star = jnp.sum(share * stars, axis=0) / jnp.sum(share, axis=0)
     # What the mean of the law holds of the source, exposure by exposure.
     mean = jnp.einsum("eqyx,eq->eyx", response, held)
     point = solve.T @ (solve @ jnp.einsum("eyxi,eyx->i", weighed, mean))
@@ -282,4 +291,5 @@ def _fit(law, data, status, response, columns, held, names):
     constant = scored.log_prob + change + rhs @ rhs / 2
     # The weighted square of the frames less all that the columns hold of them.
     misfit = jnp.sum(pull * miss) + jnp.sum(solved * (2 * miss + rest)) - rhs @ rhs
-    return Factor(names, point, rows, rhs, constant), responses, misfit, good.sum()
+    factor = Factor(names, point, rows, rhs, constant)
+    return factor, responses, star, misfit, good.sum()
