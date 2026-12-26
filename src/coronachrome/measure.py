@@ -162,7 +162,7 @@ def measure_spectrum(
     stars = jnp.stack([one.star for one in response])
     data, words = jnp.asarray(data), jnp.asarray(status) | words
     factor, responses, star, misfit, pixels = _fit(
-        law, data, words, images, columns, held_flux, stars, names, count
+        law, data, words, images, columns, held_flux, stars, names, basis
     )
     one = Measurement(
         name,
@@ -249,11 +249,11 @@ def _box(low, high):
 
 
 @eqx.filter_jit
-def _fit(law, data, status, response, columns, held, stars, names, count):
+def _fit(law, data, status, response, columns, held, stars, names, basis):
     """Return the factor of the columns and what a spectrum does to it.
 
     With them come the star of the exposures, the misfit that the columns leave, and the
-    pixels that counted. The first ``count`` columns are the channels.
+    pixels that counted. The first columns are the channels of ``basis``.
     """
     good = ~(is_unknown(status) | is_unknown(law.status))
     columns = jnp.where(good[..., None], columns, 0.0)
@@ -274,15 +274,18 @@ def _fit(law, data, status, response, columns, held, stars, names, count):
     rhs = solve @ pulled
     rows = jnp.where(seen, vectors * root, 0.0).T * size
     responses = solve.T @ (solve @ jnp.einsum("eyxi,eqyx->iq", weighed, response))
-    # The star is that of the light that was measured, so an exposure counts for it at
-    # each node by what it says there of an even spectrum.
-    even = jnp.sum(weighed[..., :count], axis=-1)
-    share = jnp.einsum("eyx,eqyx->eq", even, response)
-    share = jnp.where(jnp.sum(share, axis=0) > 0, share, 1.0)
-    star = jnp.sum(share * stars, axis=0) / jnp.sum(share, axis=0)
-    # What the mean of the law holds of the source, exposure by exposure.
-    mean = jnp.einsum("eqyx,eq->eyx", response, held)
-    point = solve.T @ (solve @ jnp.einsum("eyxi,eyx->i", weighed, mean))
+
+    def project(flux):
+        frames = jnp.einsum("eqyx,eq->eyx", response, flux)
+        pull = jnp.einsum("eyxi,eyx->i", weighed, frames)
+        return frames, solve.T @ (solve @ pull)
+
+    # Keep the common spectrum at the nodes. Fit the differences between
+    # exposures with all the columns and put the channel shifts back at the nodes.
+    star = stars.mean(axis=0)
+    _, shift = project(stars - star)
+    star = star + basis @ shift[: basis.shape[1]]
+    mean, point = project(held)
     # The part of it that no coordinate holds leaves the mean again, or the constant
     # would depend on the guess. It moves nothing else: no column sees it.
     rest = mean - columns @ point
