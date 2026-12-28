@@ -144,9 +144,9 @@ def test_the_frame_is_the_sum_of_its_spots():
     light = Image(data, 0, cells, (), "density", 0.24 / cells.step)
     grid = replace(PixelGrid.regular((90, 70), PIXEL, "arcsec"), center_x=10.0)
     fine = grid.refined(8)
-    image = camera.disperse(light, 690.0, fine)
+    image = camera.disperse_density(light, 690.0, fine)
     pixels = np.asarray(image.data).reshape(90, 8, 70, 8).sum((1, 3))
-    fluxes, _ = camera.collect(light.data, light.status)
+    fluxes, _ = camera.collect(data, light.status)
     c, s = math.cos(math.atan(0.5)), math.sin(math.atan(0.5))
     j, i = np.indices((16, 16)) - 7.5
     x, y = c * i - s * j, s * i + c * j
@@ -296,7 +296,7 @@ def test_the_calibration_has_derivatives():
             camera,
             [pick(camera) + step * move for pick, move in zip(free, way, strict=True)],
         )
-        return moved.disperse(light, 700.0, grid).data
+        return moved.disperse_density(light, 700.0, grid).data
 
     rng = np.random.default_rng(0)
     sizes = 1e-2, 1.0, 1e-2, 1.0, 0.1, 0.1

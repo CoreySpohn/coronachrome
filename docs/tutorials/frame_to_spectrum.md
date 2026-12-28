@@ -110,10 +110,10 @@ ax.set(xlabel="x [arcsec]", ylabel="y [arcsec]", title="The planet is in the cir
 
 ## The frame
 
-`camera.disperse` puts the light of one wavelength on the detector. A frame is the sum over the
-wavelengths of the band, and `camera.rule` gives as many of them as the spectra need to be smooth.
-`gain` is the number of electrons that a flux of one gives: the area of the mirror, times what the
-optics and the detector keep, times the time.
+`camera.disperse_density` puts the light of one wavelength on the detector. A frame is the sum
+over the wavelengths of the band, and `camera.rule` gives as many of them as the spectra need to be
+smooth. `gain` is the number of electrons that a flux of one gives: the area of the mirror, times
+what the optics and the detector keep, times the time.
 
 ```{code-cell} ipython3
 plan = FramePlan(frame_time_s=3600.0, n_frames=10)
@@ -123,7 +123,7 @@ gain = 25.0 * 0.3 * 0.9 * plan.live_time_s * rule.weights_nm
 
 def on_detector(nm, electrons):
     """The charge that light of one wavelength leaves in the pixels."""
-    spots = camera.disperse(light(nm), nm, detector.cells())
+    spots = camera.disperse_density(light(nm), nm, detector.cells())
     return electrons * detector.gather(spots).data
 
 

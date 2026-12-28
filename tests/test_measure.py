@@ -60,7 +60,7 @@ def bench():
     light = Image(data, 0, cells, (), "density", 0.24 / cells.step)
 
     def spots(node):
-        image = camera.disperse(light, node[0], grid.refined(2)).data
+        image = camera.disperse_density(light, node[0], grid.refined(2)).data
         pixels = image.reshape(SHAPE[0], 2, SHAPE[1], 2).sum((1, 3))
         return node[1] * pixels / 4e3
 

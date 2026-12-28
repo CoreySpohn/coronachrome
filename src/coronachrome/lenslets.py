@@ -39,7 +39,7 @@ from hwoutils.precision import require_float64
 from hwoutils.short_read import ShortRead
 from hwoutils.status import PIXEL_UNKNOWN
 from jaxtyping import Array, ArrayLike
-from optixstuff.camera import AbstractCamera, mark_spots, require_on_detector
+from optixstuff.camera import IndependentSpots, mark_spots, require_on_detector
 from optixstuff.grids import PixelGrid
 from optixstuff.light import Image
 from optixstuff.spectral import Band
@@ -63,7 +63,7 @@ _GAP = 0.82
 is then smooth to 1e-3 of its height, and a line of any width is right to 4e-3."""
 
 
-class LensletSpectrograph(AbstractCamera):
+class LensletSpectrograph(IndependentSpots):
     """A square array of square lenslets, each with a spectrum on the detector.
 
     A design with round spots and straight spectra, two pixels to a resolving power of
@@ -294,8 +294,8 @@ class LensletSpectrograph(AbstractCamera):
     ) -> Image:
         """Return the spots that light of one wavelength on the lenslets makes.
 
-        It is the second half of :meth:`disperse`, and what a cube of spectra is
-        measured with.
+        It is the second half of :meth:`disperse_density`, and what a cube of spectra
+        is measured with.
 
         Args:
             light: Light on the lenslets, shape (..., n, n). Each passes its share.
@@ -331,11 +331,19 @@ class LensletSpectrograph(AbstractCamera):
         cutoff = self.spots.finest_per_px(self.band) / self.pixel_arcsec
         return Image(data, marks, grid, axes, "density", cutoff)
 
-    def disperse(self, light, nm, grid) -> Image:
-        """Return the spots of one wavelength on the detector.
+    def disperse_density(self, light, nm, grid) -> Image:
+        """Return the spots that a density on the lenslets makes at one wavelength.
 
-        Light beside the array is lost, and so are spots beside ``grid``. See
-        :class:`~optixstuff.camera.AbstractCamera` for the arguments.
+        Light beside the array is lost, and so are spots beside ``grid``.
+
+        Args:
+            light: Light per square arcsec on :meth:`cells`, with a cutoff of at most
+                a quarter of a cycle per sample.
+            nm: The wavelength in nm, inside of the band.
+            grid: Samples on the detector in arcsec.
+
+        Returns:
+            A density per square arcsec on ``grid`` with a cutoff.
         """
         data, nm = self._accept(light, nm, grid, self.band, _CYCLES)
         on_lenslets, words = self.collect(data, light.status)
