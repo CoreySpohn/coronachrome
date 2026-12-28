@@ -24,8 +24,6 @@ __all__ = ["LensletResponse", "SpectralCube", "extract_cube", "lenslet_response"
 
 _SEEN = 1e-9  # tol: algorithm, share of a spectrum that another one may hold unseen
 """Two lenslets that share less than this are taken as independent."""
-_STRONG = 1e-3  # tol: algorithm, its square is the error in a variance
-"""Neighbors that share more than this are free in the covariance of a lenslet."""
 _SOLVED = 1e-9  # tol: algorithm, in units of the error of a channel
 _OPEN = 1e10  # tol: algorithm, variance over that of a channel by itself
 """A channel beyond this is not measured: what is left of it is rounding."""
@@ -47,10 +45,8 @@ class LensletResponse(eqx.Module):
             (L, C, 2). Boxes may reach beyond the frame.
         lenslets: Which lenslet of the raveled array each entry is, shape (L,). A
             lenslet that passes no light or whose light misses the frame has none.
-        near: For each neighbor that shares pixels, its entry or -1, shape (L, M), the
-            one that shares most first.
+        near: For each neighbor that shares pixels, its entry or -1, shape (L, M).
         steps: Way to these neighbors in the array, (j, i) each.
-        strong: How many of them are free in a covariance.
         edges_nm: Edges of the channels, shape (C + 1,).
         n_lenslets: Lenslets along each side.
         shape: Shape of the frame.
@@ -62,7 +58,6 @@ class LensletResponse(eqx.Module):
     lenslets: Array
     near: Array
     steps: tuple[tuple[int, int], ...] = eqx.field(static=True)
-    strong: int = eqx.field(static=True)
     edges_nm: tuple[float, ...] = eqx.field(static=True)
     n_lenslets: int = eqx.field(static=True)
     shape: tuple[int, int] = eqx.field(static=True)
@@ -235,7 +230,6 @@ def lenslet_response(
         jnp.asarray(lenslets, jnp.int32),
         jnp.zeros((lenslets.size, 0), jnp.int32),
         (),
-        0,
         tuple(edges.tolist()),
         n,
         frame,
@@ -319,12 +313,11 @@ def _with_neighbors(response, start):
     shared = np.abs(blocks[:, 1:]) * scale[some, None, :, None] * there[:, :, None]
     shared = shared.max(axis=(0, 2, 3))
     shared = np.maximum(shared, shared[::-1])
-    order = [int(k) for k in np.argsort(-shared) if shared[k] > _SEEN]
+    close = shared > _SEEN
     return replace(
         response,
-        near=jnp.asarray(near[:, order]),
-        steps=tuple(map(tuple, steps[order].tolist())),
-        strong=int(np.sum(shared > _STRONG)),
+        near=jnp.asarray(near[:, close]),
+        steps=tuple(map(tuple, steps[close].tolist())),
     )
 
 
@@ -484,12 +477,9 @@ def extract_cube(
     ).value
 
     alone = undo(root, jnp.broadcast_to(jnp.eye(count), own.shape))
-    spread = _with_strong(response, own, shared) if response.strong else alone
+    spread = _with_neighbors_free(response, own, shared)
     variance = jnp.diagonal(spread, axis1=-2, axis2=-1)
-    # Masking can make even a formerly weak pair indistinguishable. Its
-    # two-column variance 1 / (1 - r**2) bounds the full one from below.
-    lost = jnp.any(1 - shared**2 <= 1 / _OPEN, axis=(1, 3))
-    known = known & ~lost & (variance > 0) & (variance < _OPEN)
+    known = known & (variance < _OPEN)
     loss = jnp.sqrt(variance / jnp.diagonal(alone, axis1=-2, axis2=-1))
     pair = known[:, :, None] & known[:, None, :]
     covariance = scale[:, :, None] * spread * scale[:, None, :]
@@ -514,32 +504,29 @@ def extract_cube(
     )
 
 
-def _with_strong(response, own, shared):
-    """Return the covariance of each lenslet with its strong neighbors free.
+def _with_neighbors_free(response, own, shared):
+    """Return the covariance of each lenslet with its neighbors free.
 
-    What lies beyond them is held, which is off by the fourth power of what two spectra
-    share.
+    What two spectra share is that of this frame: a dead pixel or a bright one can bring
+    two close that hardly touch. What lies beyond the neighbors is held, which is off by
+    the fourth power of what two spectra share.
     """
-    steps, count = response.steps[: response.strong], own.shape[-1]
-    members = ((0, 0), *steps)
-    place = {step: k for k, step in enumerate(response.steps)}
+    # The lenslet itself comes last, so the last block of the root is all it takes.
+    steps, count = np.array([*response.steps, (0, 0)]), own.shape[-1]
+    place = {step: k for k, step in enumerate(map(tuple, steps.tolist()))}
+    away = np.array([[place.get(tuple(b - a), -1) for b in steps] for a in steps])
+    blocks, size = jnp.concatenate([shared, own[:, None]], axis=1), len(steps) * count
 
     def one(entry):
-        who = jnp.concatenate([entry[None], response.near[entry, : len(steps)]])
+        who = jnp.append(response.near[entry], entry)
         here = who >= 0
-        rows = []
-        for a, (aj, ai) in enumerate(members):
-            row = []
-            for b, (bj, bi) in enumerate(members):
-                if a == b:
-                    block = jnp.where(here[a], own[who[a]], jnp.eye(count))
-                elif (k := place.get((bj - aj, bi - ai))) is not None:
-                    block = jnp.where(here[a] & here[b], shared[who[a], k], 0.0)
-                else:
-                    block = jnp.zeros((count, count))
-                row.append(block)
-            rows.append(row)
-        ahead = jnp.eye(len(members) * count, count)
-        return jnp.linalg.solve(jnp.block(rows), ahead)[:count]
+        both = here[:, None] & here & (away >= 0)
+        matrix = jnp.where(both[..., None, None], blocks[who[:, None], away], 0.0)
+        # Two neighbors that no pixel tells apart leave a root.
+        extra = jnp.repeat(jnp.where(here, _ROUNDING, 1.0), count)
+        matrix = matrix.swapaxes(1, 2).reshape(size, size) + jnp.diag(extra)
+        root = jnp.linalg.cholesky(matrix)[-count:, -count:]
+        half = jax.scipy.linalg.solve_triangular(root, jnp.eye(count), lower=True)
+        return half.T @ half
 
     return jax.lax.map(one, jnp.arange(own.shape[0]), batch_size=_BATCH)

@@ -341,7 +341,6 @@ def test_reciprocal_distant_neighbors():
         jnp.arange(25),
         jnp.zeros((25, 0), jnp.int32),
         (),
-        0,
         (600.0, 720.0),
         5,
         (25, 2),
@@ -369,6 +368,35 @@ def test_filter_shape_against_unity():
     assert not measure._agree(plain, tilted)
 
 
+def test_a_dead_pixel_brings_a_neighbor_close():
+    """Fails if the error holds a neighbor that only a dead pixel kept apart.
+
+    The first lenslet lights the first of three pixels. The other has its light in the
+    third, which is dead, and 5e-4 and 5e-5 of it in the first two. That leaves
+    ``f0 = d0 - 10 d1`` and ``f1 = d1 / 5e-5``, where each pixel has a variance of one.
+    """
+    rows = jnp.array([[1.0, 0.0, 0.0], [5e-4, 5e-5, 1.0]])
+    response = cube.LensletResponse(
+        rows[:, None, None],
+        jnp.zeros((2, 1, 2), jnp.int32),
+        jnp.array([0, 1]),
+        jnp.zeros((2, 0), jnp.int32),
+        (),
+        (600.0, 720.0),
+        2,
+        (2, 3),
+        (1, 3),
+    )
+    response = cube._with_neighbors(response, np.zeros((2, 2), int))
+    detector = IntegratingDetector(Hardware(pixel_scale_arcsec=0.01, shape=(2, 3)))
+    law = detector.law(jnp.ones((2, 3)), PLAN, 0)
+    data = law.mean[0].at[0].add(jnp.array([7.0, 0.5, jnp.nan]))
+    words = jnp.zeros((2, 3), jnp.int32).at[0, 2].set(REJECTED)
+    result = extract_cube(law, data, words, response)
+    np.testing.assert_allclose(result.flux[0, 0], [2.0, 1e4], rtol=1e-8)
+    np.testing.assert_allclose(result.errors[0, 0], [101**0.5, 2e4], rtol=1e-6)
+
+
 def test_two_pixels_hold_what_they_can():
     """Fails if a pixel without a variance counts, or if alike channels get numbers.
 
@@ -385,7 +413,6 @@ def test_two_pixels_hold_what_they_can():
             jnp.array([0]),
             jnp.zeros((1, 0), jnp.int32),
             (),
-            0,
             tuple(np.linspace(600.0, 720.0, count + 1).tolist()),
             1,
             (2, 2),
@@ -422,7 +449,6 @@ def test_masked_channels(across):
         jnp.array([0, 1]),
         jnp.zeros((2, 0), jnp.int32),
         (),
-        0,
         (600.0, 660.0, 720.0),
         2,
         (2, 4),
