@@ -384,6 +384,33 @@ def test_reciprocal_distant_neighbors():
     assert set(result.steps) == {(0, 4), (0, -4)}
 
 
+def test_an_isolated_overlap_in_a_large_array():
+    """A single bright trace must leave its only neighbor dark."""
+    ids = np.arange(17**2)
+    first = np.stack((0 * ids, 3 * ids), axis=1).astype(np.int32)
+    first[17, 1] = first[8, 1] - 1
+    shape = (1, 3 * len(ids))
+    response = cube.LensletResponse(
+        jnp.ones((len(ids), 1, 1, 2)),
+        jnp.asarray(first[:, None]),
+        jnp.asarray(ids),
+        jnp.zeros((len(ids), 0), jnp.int32),
+        (),
+        (600.0, 601.0),
+        17,
+        shape,
+        (1, 2),
+    )
+    response = cube._with_neighbors(response, first)
+    detector = IntegratingDetector(
+        DetectorHardware(pixel_scale_arcsec=1.0, shape=shape, read_noise_e_rms=1.0)
+    )
+    law = detector.law(jnp.zeros(shape), PLAN, 0)
+    flux = jnp.zeros((1, 17, 17)).at[0, 1, 0].set(10.0)
+    result = extract_cube(law, response.frame(flux), 0, response)
+    np.testing.assert_allclose(result.flux, flux, atol=1e-10)
+
+
 def test_curved_spectra_touch():
     """Opposite parabolas touch at the origin despite separated chords."""
     x = np.linspace(-2.0, 2.0, 33)

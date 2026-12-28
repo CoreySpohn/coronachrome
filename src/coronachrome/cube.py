@@ -291,7 +291,7 @@ def _boxes(camera, detector, plan, held, light, channels, color, box):
 
 
 def _with_neighbors(response, start):
-    """Find which lenslets share pixels, and how much, from some that speak for all."""
+    """Find every step at which two lenslets share a pixel."""
     n, entry = response.n_lenslets, np.full((response.n_lenslets,) * 2, -1)
     lenslets = np.asarray(response.lenslets)
     entry.ravel()[lenslets] = np.arange(lenslets.size)
@@ -313,17 +313,19 @@ def _with_neighbors(response, start):
     steps = np.unique(np.concatenate([away, -away]), axis=0)
     if not steps.size:
         return response
-    some = np.unique(np.linspace(0, lenslets.size - 1, 256).astype(int))
     near = entries(steps)
-    trial = replace(response, near=jnp.asarray(near))
-    blocks, _ = _normal(trial, jnp.ones(response.shape), None, jnp.asarray(some))
-    size = np.sqrt(np.sum(np.asarray(response.boxes) ** 2, axis=(-2, -1)))
-    scale = np.divide(1.0, size, out=np.zeros_like(size), where=size > 0)
-    there = np.where(near[some, :, None] >= 0, scale[near[some]], 0.0)
-    shared = np.abs(blocks[:, 1:]) * scale[some, None, :, None] * there[:, :, None]
-    shared = shared.max(axis=(0, 2, 3))
-    shared = np.maximum(shared, shared[::-1])
-    close = shared > 0
+    # One unusual pair can be the only overlap. Use support so that signed
+    # responses cannot cancel, and bound the memory of the normal blocks.
+    support = (response.boxes != 0).astype(response.boxes.dtype)
+    trial = replace(response, boxes=support, near=jnp.asarray(near))
+    close = np.zeros(len(steps), bool)
+    for first in range(0, lenslets.size, 256):
+        some = jnp.arange(first, min(first + 256, lenslets.size))
+        blocks, _ = _normal(trial, jnp.ones(response.shape), None, some)
+        close |= np.asarray(jnp.any(blocks[:, 1:] > 0, axis=(0, 2, 3)))
+        if close.all():
+            break
+    close |= close[::-1]
     return replace(
         response,
         near=jnp.asarray(near[:, close]),
