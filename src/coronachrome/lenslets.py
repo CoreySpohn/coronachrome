@@ -39,7 +39,7 @@ from hwoutils.precision import require_float64
 from hwoutils.short_read import ShortRead
 from hwoutils.status import PIXEL_UNKNOWN
 from jaxtyping import Array, ArrayLike
-from optixstuff.camera import AbstractCamera, mark_spots, require_on_detector
+from optixstuff.camera import IndependentSpots, mark_spots, require_on_detector
 from optixstuff.grids import PixelGrid
 from optixstuff.light import Image
 from optixstuff.spectral import Band
@@ -63,7 +63,7 @@ _GAP = 0.82
 is then smooth to 1e-3 of its height, and a line of any width is right to 4e-3."""
 
 
-class LensletSpectrograph(AbstractCamera):
+class LensletSpectrograph(IndependentSpots):
     """A square array of square lenslets, each with a spectrum on the detector.
 
     A design with round spots and straight spectra, two pixels to a resolving power of
@@ -331,7 +331,7 @@ class LensletSpectrograph(AbstractCamera):
         cutoff = self.spots.finest_per_px(self.band) / self.pixel_arcsec
         return Image(data, marks, grid, axes, "density", cutoff)
 
-    def disperse(self, light, nm, grid) -> Image:
+    def _spots(self, light, nm, grid) -> Image:
         """Return the spots of one wavelength on the detector.
 
         Light beside the array is lost, and so are spots beside ``grid``. See

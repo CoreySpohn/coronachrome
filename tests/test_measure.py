@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from hwoutils.status import PIXEL_UNKNOWN, REJECTED
 from optixstuff.grids import PixelGrid
-from optixstuff.light import BandRule, Image, Passband
+from optixstuff.light import BandRule, FocalField, Image, Passband
 from optixstuff.spectral import Band, Transmission
 from optixstuff.spectrum import SourceResponse, at_nodes
 from priorities import Gaussian, GridNoise, SetLaw
@@ -57,7 +57,7 @@ def bench():
     rule, cells = camera.rule(BAND), camera.cells()
     x, y = cells.coordinates()
     data = jnp.exp(-((x - 0.002) ** 2 + (y + 0.003) ** 2) / (2 * 0.009**2))
-    light = Image(data, 0, cells, (), "density", 0.24 / cells.step)
+    light = FocalField(jnp.sqrt(data[None]) + 0j, [1.0], 0, cells, 0.24 / cells.step)
 
     def spots(node):
         image = camera.disperse(light, node[0], grid.refined(2)).data
