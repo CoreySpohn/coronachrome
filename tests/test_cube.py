@@ -268,6 +268,19 @@ def test_a_source_from_the_cube_and_from_the_frame(crowded):
     np.testing.assert_allclose((found - belief.mean) / errors, 0, atol=0.3)
 
 
+def test_a_channel_that_nothing_sees_leaves_the_others(crowded):
+    """Fails if a channel without any gain raises, or costs one of the other six."""
+    camera, chip, _, _ = crowded
+    gain = np.where(RULE.nodes_nm < EDGES[1], 0.0, RULE.weights_nm)
+    response = lenslet_response(camera, chip, RULE, gain, PLAN, edges_nm=EDGES)
+    law = replace(chip.law(jnp.zeros(SIDE), PLAN, 0), mean=jnp.zeros((1, *SIDE)))
+    result = extract_cube(law, response.frame(jnp.ones((7, 5, 5))), 0, response)
+    assert np.all(is_unknown(result.status[0])) and np.all(np.isinf(result.errors[0]))
+    known = ~is_unknown(result.status[1:])
+    assert known.sum() == 6 * 24
+    np.testing.assert_allclose(result.flux[1:][known], 1.0, rtol=1e-6)
+
+
 def test_a_dead_half_of_the_detector_leaves_the_other(crowded):
     """Fails if spectra that end in dead pixels stop the fit of the whole frame.
 

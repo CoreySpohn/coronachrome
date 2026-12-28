@@ -182,6 +182,8 @@ def lenslet_response(
     edges = np.asarray(edges_nm, float)
     weights = np.asarray(_channels(passband, edges) * jnp.asarray(gain)[:, None])
     used = np.abs(weights) > _ROUNDING * np.abs(weights).max()
+    # A channel that the instrument does not see has a place too, and no light there.
+    used[0, ~used.any(axis=0)] = True
     n, count = camera.n_lenslets, edges.size - 1
 
     # Where the spots of each channel lie among the recorded pixels, rows first.
