@@ -48,7 +48,8 @@ class LensletResponse(eqx.Module):
         lenslets: Which lenslet of the raveled array each entry is, shape (L,). A
             lenslet that passes no light or whose light misses the frame has none.
         near: For each neighbor that shares pixels, its entry or -1, shape (L, M).
-        steps: Way to these neighbors in the array, (j, i) each.
+        steps: Way to these neighbors in the array, (j, i) each. The reverse of a step
+            is as far from the other end.
         edges_nm: Edges of the channels, shape (C + 1,).
         n_lenslets: Lenslets along each side.
         shape: Shape of the frame.
@@ -443,10 +444,15 @@ def extract_cube(
     good = ~is_unknown(words) & jnp.isfinite(variance) & (variance > 0)
     weights = jnp.where(good, 1 / jnp.where(good, variance, 1.0), 0.0)
     miss = jnp.where(good, data - law.mean[0], 0.0)
-    blocks, pulled = _normal(response, weights, miss)
+    # A step and its reverse hold the same products, so half of them is all it takes.
+    near = response.near
+    half = near.shape[1] // 2
+    blocks, pulled = _normal(replace(response, near=near[:, :half]), weights, miss)
+    back = blocks[near[:, half:], half - jnp.arange(half)].swapaxes(-1, -2)
+    blocks = jnp.concatenate([blocks, back], axis=1)
 
     # Scaled to a unit diagonal. A channel without light becomes one that knows nothing.
-    count, near = pulled.shape[1], response.near
+    count = pulled.shape[1]
     power = jnp.diagonal(blocks[:, 0], axis1=-2, axis2=-1)
     lit = power > _ROUNDING**2 * jnp.max(power)
     scale = jnp.where(lit, 1 / jnp.sqrt(jnp.where(lit, power, 1.0)), 0.0)
