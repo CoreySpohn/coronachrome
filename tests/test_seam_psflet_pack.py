@@ -4,7 +4,7 @@ import ineedvalidation as vv
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from chargedup import IntegratingDetector as Hardware
+from chargedup import DetectorHardware
 from chargedup.integration import IntegratingDetector
 from optixstuff.grids import PixelGrid
 from optixstuff.psflet_pack import load_psflet_pack, save_psflet_pack
@@ -57,7 +57,9 @@ def test_a_tilted_stop_moves_the_spot(tmp_path):
     places = SpotPlaces.straight(10.0, (0.0, 20.0), 1000.0, shift_px=-way)
     band = Band(995.0, 1005.0)
     camera = LensletSpectrograph(band, 1, 0.01, 0.0, places, spots)
-    hardware = Hardware(pixel_scale_arcsec=camera.pixel_arcsec, shape=(13, 13), qe=1.0)
+    hardware = DetectorHardware(
+        pixel_scale_arcsec=camera.pixel_arcsec, shape=(13, 13), qe=1.0
+    )
     chip = IntegratingDetector(hardware, oversample=2)
     dark = jnp.zeros((1, 1), jnp.int32)
     image = camera.spread(jnp.ones((1, 1)), dark, 1000.0, chip.cells())

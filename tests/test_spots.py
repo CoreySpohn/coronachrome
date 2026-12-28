@@ -6,7 +6,7 @@ import ineedvalidation as vv
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from chargedup import IntegratingDetector as Hardware
+from chargedup import DetectorHardware
 from chargedup.integration import IntegratingDetector
 from optixstuff.grids import PixelGrid
 from optixstuff.psflet_pack import PsfletPack
@@ -78,7 +78,9 @@ def test_an_airy_pattern_in_the_pixels(kind, most):
         )
     at = np.array([0.23, -0.41])
     camera = camera_of(spots, shift_px=at)
-    hardware = Hardware(pixel_scale_arcsec=camera.pixel_arcsec, shape=(15, 17), qe=1.0)
+    hardware = DetectorHardware(
+        pixel_scale_arcsec=camera.pixel_arcsec, shape=(15, 17), qe=1.0
+    )
     chip = IntegratingDetector(hardware, oversample=2)
     dark = jnp.zeros((1, 1), jnp.int32)
     image = camera.spread(jnp.ones((1, 1)), dark, 660.0, chip.cells())

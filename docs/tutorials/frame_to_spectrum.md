@@ -26,7 +26,7 @@ import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import numpy as np
-from chargedup import IntegratingDetector as Hardware
+from chargedup import DetectorHardware
 from chargedup.integration import IntegratingDetector
 from hwoutils.precision import enable_x64
 from optixstuff import FramePlan
@@ -54,7 +54,7 @@ camera = LensletSpectrograph(
     ),
     spots=RoundSpots(sigma_px=0.85, reference_nm=660.0),
 )
-hardware = Hardware(
+hardware = DetectorHardware(
     pixel_scale_arcsec=camera.pixel_arcsec, shape=(230, 250), qe=0.9, read_noise_e_rms=3.0
 )
 detector = IntegratingDetector(hardware, oversample=2)

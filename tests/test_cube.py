@@ -8,7 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from chargedup import IntegratingDetector as Hardware
+from chargedup import DetectorHardware
 from chargedup.counting import CountingDetector
 from chargedup.integration import IntegratingDetector
 from hwoutils.status import REJECTED, is_unknown
@@ -44,7 +44,7 @@ def share():
 
 def setup(camera, noise_e=3.0, shape=SIDE):
     """Return a detector for a camera, and what light on its lenslets gives there."""
-    hardware = Hardware(
+    hardware = DetectorHardware(
         pixel_scale_arcsec=camera.pixel_arcsec,
         shape=shape,
         qe=1.0,
@@ -197,7 +197,7 @@ def test_what_a_neighbor_costs(sigmas_apart):
         band, 2, 0.01, math.pi / 2, places, RoundSpots(sigma, 660.0), only
     )
     chip = IntegratingDetector(
-        Hardware(
+        DetectorHardware(
             pixel_scale_arcsec=camera.pixel_arcsec,
             shape=(41, 51),
             qe=1.0,
@@ -307,7 +307,9 @@ def test_a_counting_detector_answers_at_the_light_that_it_holds(crowded):
     that comes on top counts.
     """
     camera = crowded[0]
-    hardware = Hardware(pixel_scale_arcsec=camera.pixel_arcsec, shape=SIDE, qe=1.0)
+    hardware = DetectorHardware(
+        pixel_scale_arcsec=camera.pixel_arcsec, shape=SIDE, qe=1.0
+    )
     chip = CountingDetector(hardware, oversample=2, em_gain=1e3, threshold_e=0.0)
     empty, half = (
         lenslet_response(
@@ -420,7 +422,9 @@ def test_a_dead_pixel_brings_a_neighbor_close():
         (1, 3),
     )
     response = cube._with_neighbors(response, np.zeros((2, 2), int))
-    detector = IntegratingDetector(Hardware(pixel_scale_arcsec=0.01, shape=(2, 3)))
+    detector = IntegratingDetector(
+        DetectorHardware(pixel_scale_arcsec=0.01, shape=(2, 3))
+    )
     law = detector.law(jnp.ones((2, 3)), PLAN, 0)
     data = law.mean[0].at[0].add(jnp.array([7.0, 0.5, jnp.nan]))
     words = jnp.zeros((2, 3), jnp.int32).at[0, 2].set(REJECTED)
@@ -434,7 +438,9 @@ def test_two_pixels_hold_what_they_can():
 
     The two channels of the second cube differ by a millionth in one pixel.
     """
-    detector = IntegratingDetector(Hardware(pixel_scale_arcsec=0.01, shape=(2, 2)))
+    detector = IntegratingDetector(
+        DetectorHardware(pixel_scale_arcsec=0.01, shape=(2, 2))
+    )
 
     def extract(charge, *channels):
         """Return the cube of one lenslet over the first row, by its channels."""
@@ -468,7 +474,9 @@ def test_masked_channels(across):
     or of different ones. After its loss the second pixel still measures
     the other lenslet alone in the first case, to solver tolerance.
     """
-    detector = IntegratingDetector(Hardware(pixel_scale_arcsec=0.01, shape=(2, 4)))
+    detector = IntegratingDetector(
+        DetectorHardware(pixel_scale_arcsec=0.01, shape=(2, 4))
+    )
     law = detector.law(jnp.ones((2, 4)), PLAN, 0)
     if across:
         # A tiny wing becomes the only light of this channel.
