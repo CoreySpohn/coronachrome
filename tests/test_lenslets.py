@@ -12,7 +12,7 @@ import pytest
 from hwoutils.status import PIXEL_UNKNOWN
 from jax.scipy.special import erf
 from optixstuff.grids import PixelGrid
-from optixstuff.light import FocalField
+from optixstuff.light import Image
 from optixstuff.spectral import Band
 from optixstuff.testing_camera import check_camera
 
@@ -141,10 +141,10 @@ def test_the_frame_is_the_sum_of_its_spots():
     cells = camera.cells()
     data = jnp.zeros(cells.shape).at[4:-4, 4:-4].set(1.0)
     data = data * (1 + 0.3 * jnp.sin(jnp.arange(cells.shape[1]) / 3))
-    light = FocalField(jnp.sqrt(data[None]) + 0j, [1.0], 0, cells, 0.24 / cells.step)
+    light = Image(data, 0, cells, (), "density", 0.24 / cells.step)
     grid = replace(PixelGrid.regular((90, 70), PIXEL, "arcsec"), center_x=10.0)
     fine = grid.refined(8)
-    image = camera.disperse(light, 690.0, fine)
+    image = camera.disperse_density(light, 690.0, fine)
     pixels = np.asarray(image.data).reshape(90, 8, 70, 8).sum((1, 3))
     fluxes, _ = camera.collect(data, light.status)
     c, s = math.cos(math.atan(0.5)), math.sin(math.atan(0.5))
@@ -280,7 +280,7 @@ def test_the_calibration_has_derivatives():
     cells = camera.cells()
     x, y = cells.coordinates()
     data = jnp.exp(-(x**2 + y**2) / (2 * 0.014**2))
-    light = FocalField(jnp.sqrt(data[None]) + 0j, [1.0], 0, cells, 0.24 / cells.step)
+    light = Image(data, 0, cells, (), "density", 0.24 / cells.step)
     free = [
         lambda c: c.angle_rad,
         lambda c: c.places.shift_px,
@@ -296,7 +296,7 @@ def test_the_calibration_has_derivatives():
             camera,
             [pick(camera) + step * move for pick, move in zip(free, way, strict=True)],
         )
-        return moved.disperse(light, 700.0, grid).data
+        return moved.disperse_density(light, 700.0, grid).data
 
     rng = np.random.default_rng(0)
     sizes = 1e-2, 1.0, 1e-2, 1.0, 0.1, 0.1

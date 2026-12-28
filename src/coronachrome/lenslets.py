@@ -294,8 +294,8 @@ class LensletSpectrograph(IndependentSpots):
     ) -> Image:
         """Return the spots that light of one wavelength on the lenslets makes.
 
-        It is the second half of :meth:`disperse`, and what a cube of spectra is
-        measured with.
+        It is the second half of :meth:`disperse_density`, and what a cube of spectra
+        is measured with.
 
         Args:
             light: Light on the lenslets, shape (..., n, n). Each passes its share.
@@ -331,11 +331,19 @@ class LensletSpectrograph(IndependentSpots):
         cutoff = self.spots.finest_per_px(self.band) / self.pixel_arcsec
         return Image(data, marks, grid, axes, "density", cutoff)
 
-    def _spots(self, light, nm, grid) -> Image:
-        """Return the spots of one wavelength on the detector.
+    def disperse_density(self, light, nm, grid) -> Image:
+        """Return the spots that a density on the lenslets makes at one wavelength.
 
-        Light beside the array is lost, and so are spots beside ``grid``. See
-        :class:`~optixstuff.camera.AbstractCamera` for the arguments.
+        Light beside the array is lost, and so are spots beside ``grid``.
+
+        Args:
+            light: Light per square arcsec on :meth:`cells`, with a cutoff of at most
+                a quarter of a cycle per sample.
+            nm: The wavelength in nm, inside of the band.
+            grid: Samples on the detector in arcsec.
+
+        Returns:
+            A density per square arcsec on ``grid`` with a cutoff.
         """
         data, nm = self._accept(light, nm, grid, self.band, _CYCLES)
         on_lenslets, words = self.collect(data, light.status)
