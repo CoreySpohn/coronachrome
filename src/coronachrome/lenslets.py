@@ -155,17 +155,16 @@ class LensletSpectrograph(AbstractCamera):
                 "the places must be finite, and a spot must not stop or turn back "
                 "within the band, where a spectrum would fold onto itself"
             )
-        # Places change slowly over the array, so some pairs speak for all.
+        # Places change slowly over the array, so some live lenslets speak for all.
         length = np.hypot(*along)[live].max(initial=0.0)
         far = math.ceil(1.2 * (length + width) / self.places.pitch_px)
-        some = np.unique(np.linspace(0, self.n_lenslets - 1, 24).astype(int))
-        some = np.stack(np.meshgrid(some, some), axis=-1).reshape(-1, 2)
+        some = np.argwhere(live)
+        some = some[np.linspace(0, len(some) - 1, min(len(some), 24**2)).astype(int)]
         apart = np.inf
         for dj in range(far + 1):
             for di in range(-far if dj else 1, far + 1):
                 to = some + np.array([dj, di])
                 here = np.all((to >= 0) & (to < self.n_lenslets), axis=1)
-                here &= live[*some.T]
                 here[here] = live[*to[here].T]
                 if here.any():
                     one, two = way[:, :, *some[here].T], way[:, :, *to[here].T]

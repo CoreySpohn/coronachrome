@@ -208,6 +208,17 @@ def test_a_design_without_sense_is_refused(wrong, words):
         replace(LENSLETS, **wrong)
 
 
+def test_two_live_lenslets_in_a_large_array_are_compared():
+    """Fails if spectra that are 6 pixels long and 4 apart are missed between others."""
+    share = np.zeros((25, 25))
+    share[23, :2] = 1.0
+    places = SpotPlaces.straight(4.0, (0.0, 100.0), 660.0)
+    with pytest.raises(ValueError, match="two spectra"):
+        LensletSpectrograph(
+            Band(640.0, 680.0), 25, 0.1, 0.0, places, RoundSpots(1.0, 660.0), share
+        )
+
+
 def test_a_detector_of_another_scale_is_refused():
     """Fails if spectra that are 10 percent too long go through without a word.
 
