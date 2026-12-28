@@ -6,7 +6,6 @@ from functools import partial
 import equinox as eqx
 import jax
 import jax.numpy as jnp
-import lineax as lx
 import numpy as np
 from hwoutils import linalg
 from hwoutils.leaves import as_float_leaf, is_concrete
@@ -22,9 +21,12 @@ from coronachrome.measure import _channels
 
 __all__ = ["LensletResponse", "SpectralCube", "extract_cube", "lenslet_response"]
 
-_SEEN = 1e-9  # tol: algorithm, share of a spectrum that another one may hold unseen
-"""Two lenslets that share less than this are taken as independent."""
-_SOLVED = 1e-9  # tol: algorithm, in units of the error of a channel
+_SEEN = 1e-8  # tol: algorithm, a pixel is not known better than this over the peak
+"""A pixel with a smaller share of the brightest one of its channel holds nothing."""
+_SOLVED = 1e-12  # tol: algorithm, residual over the right side, in errors of a channel
+_STEPS = 3000
+"""Most steps of the solver. A whole frame takes 3 to 16, and 12 dead rows 15 to 900."""
+_UNSOLVED = 1e-4  # tol: algorithm, a larger residual in errors makes a lenslet unknown
 _OPEN = 1e10  # tol: algorithm, variance over that of a channel by itself
 """A channel beyond this is not measured: what is left of it is rounding."""
 _ROUNDING = 1e-12  # tol: algorithm, share of the largest value that is none
@@ -116,7 +118,8 @@ class SpectralCube(eqx.Module):
             shape (C, n, n). For two spectra side by side whose round spots lie ``d``
             standard deviations apart it is ``1 / sqrt(1 - exp(-d**2 / 2))``.
         status: Status words, shape (C, n, n). Unknown is a channel without a good pixel
-            and a lenslet whose channels no pixel tells apart.
+            and a lenslet whose channels no pixel tells apart, or that the fit did not
+            get to in its steps.
         edges_nm: Edges of the channels in nm, shape (C + 1,).
     """
 
@@ -222,6 +225,10 @@ def lenslet_response(
         box,
     )
 
+    # Whatever pixels are bad later, two lenslets that share none now never will. So the
+    # weak wings go here, and then every shared pixel counts.
+    peak = jnp.max(jnp.abs(boxes), axis=(-2, -1), keepdims=True)
+    boxes = jnp.where(jnp.abs(boxes) > _SEEN * peak, boxes, 0.0)
     start = first.min(axis=1)
     window = tuple(int(x) for x in (first.max(axis=1) - start).max(axis=0) + box)
     response = LensletResponse(
@@ -313,7 +320,7 @@ def _with_neighbors(response, start):
     shared = np.abs(blocks[:, 1:]) * scale[some, None, :, None] * there[:, :, None]
     shared = shared.max(axis=(0, 2, 3))
     shared = np.maximum(shared, shared[::-1])
-    close = shared > _SEEN
+    close = shared > 0
     return replace(
         response,
         near=jnp.asarray(near[:, close]),
@@ -380,7 +387,10 @@ def extract_cube(
 
     All lenslets and channels are fitted at once, each pixel weighted by one over its
     variance, so the light that a spectrum gets from its neighbors is separated and not
-    counted twice. Bad pixels are left out, and the errors know it. This is the
+    counted twice. Bad pixels are left out, and the errors know it: they hold only what
+    lies beyond the neighbors of a lenslet, and are within a hundredth of those of the
+    whole frame beside a dead output of the detector. In an array with spectra 2.5
+    pixels apart they were 8 percent too small beside 19 by 19 dead pixels. This is the
     extraction of CHARIS (Brandt et al. 2017, section 5.2) with the neighbors in the
     fit and not subtracted afterwards.
 
@@ -461,25 +471,16 @@ def extract_cube(
 
     # How the solver gets to its answer has no slope.
     guess = partial(undo, jax.lax.stop_gradient(root))
-    layout = jax.ShapeDtypeStruct(pulled.shape, pulled.dtype)
-    normal, near_enough = (
-        lx.FunctionLinearOperator(f, layout, lx.positive_semidefinite_tag)
-        for f in (apply, guess)
-    )
     right = jnp.where(lit, scale * pulled, 0.0)
-    found = lx.linear_solve(
-        normal,
-        right,
-        lx.CG(rtol=_SOLVED, atol=_SOLVED),
-        options=dict(
-            preconditioner=near_enough, y0=guess(jax.lax.stop_gradient(right))
-        ),
-    ).value
+    found, _ = jax.scipy.sparse.linalg.cg(
+        apply, right, tol=_SOLVED, maxiter=_STEPS, M=guess
+    )
+    unsolved = jnp.abs(right - apply(found)) > _UNSOLVED
 
     alone = undo(root, jnp.broadcast_to(jnp.eye(count), own.shape))
     spread = _with_neighbors_free(response, own, shared)
     variance = jnp.diagonal(spread, axis1=-2, axis2=-1)
-    known = known & (variance < _OPEN)
+    known = known & (variance < _OPEN) & ~jnp.any(unsolved, axis=1)[:, None]
     loss = jnp.sqrt(variance / jnp.diagonal(alone, axis1=-2, axis2=-1))
     pair = known[:, :, None] & known[:, None, :]
     covariance = scale[:, :, None] * spread * scale[:, None, :]

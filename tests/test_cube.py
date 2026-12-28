@@ -268,6 +268,25 @@ def test_a_source_from_the_cube_and_from_the_frame(crowded):
     np.testing.assert_allclose((found - belief.mean) / errors, 0, atol=0.3)
 
 
+def test_a_dead_half_of_the_detector_leaves_the_other(crowded):
+    """Fails if spectra that end in dead pixels stop the fit of the whole frame.
+
+    Next to nothing of some channels falls on good pixels, so they are hard to tell from
+    their neighbors. The frame has no noise: what is known is the truth.
+    """
+    _, chip, response, _ = crowded
+    flux = bright_and_dim()
+    light = response.frame(flux)
+    law = replace(chip.law(light, PLAN, 0), mean=jnp.zeros((1, *SIDE)))
+    words = np.zeros(SIDE, np.int32)
+    words[:, : SIDE[1] // 2] = REJECTED
+    result = extract_cube(law, light, words, response)
+    known = ~is_unknown(result.status)
+    assert 100 < known.sum() < 150
+    miss = (np.asarray(result.flux) - flux) / np.asarray(result.errors)
+    np.testing.assert_allclose(miss[known], 0, atol=1e-5)
+
+
 def test_a_counting_detector_answers_at_the_light_that_it_holds(crowded):
     """Fails if a pixel that is half full counts one more electron as an empty one does.
 
