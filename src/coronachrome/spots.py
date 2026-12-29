@@ -123,8 +123,9 @@ class MeasuredSpots(AbstractSpots):
     A template is the density of light before the pixels, sampled finely about the place
     that :class:`~coronachrome.places.SpotPlaces` gives. That place is a convention of
     the calibration and need not be the center of the light. A real detector shows
-    something else, the light in its pixels, and so do the files of CHARIS and CRISPY:
-    :meth:`from_pixels` takes the pixels out.
+    something else, the light in its pixels, and so do the measured templates of CHARIS
+    and CRISPY: :meth:`from_pixels` takes the pixels out. Templates that hold the light
+    before the pixels, such as the simulated ones of CRISPY, go to the class itself.
 
     Between the wavelengths and between the places the templates are mixed in
     proportion, and beyond the outermost places the outermost one holds, as in CHARIS
@@ -136,9 +137,10 @@ class MeasuredSpots(AbstractSpots):
     Attributes:
         templates: Densities, shape (W, Fy, Fx, N, N), rows (y) first both among the
             places and in a template.
-        step_px: Distance between the samples of a template in pixels.
-        wavelengths_nm: Wavelengths of the templates, increasing, shape (W,). A single
-            one holds at every wavelength.
+        step_px: Distance between the samples of a template in pixels, at most
+            ``0.35 / finest``: 0.4375 at the default ``finest`` of 0.8.
+        wavelengths_nm: Wavelengths of the templates, increasing, shape (W,). They
+            cover the band of the spectrograph. A single one holds at every wavelength.
         field_x_px: Places on the detector where the templates hold, from its optical
             axis along x, increasing, shape (Fx,).
         field_y_px: The same along y, shape (Fy,).
@@ -196,9 +198,9 @@ class MeasuredSpots(AbstractSpots):
         """Take templates that say how much light a pixel gets, against its place.
 
         This is what a detector shows of spots at many places between its pixels, and
-        what the files of CHARIS and CRISPY and the packs of ``physicaloptix`` hold. The
-        light before the pixels follows by a division in Fourier space, up to
-        ``finest``, and nothing finer is taken from the templates.
+        what the measured templates of CHARIS and CRISPY and the packs of
+        ``physicaloptix`` hold. The light before the pixels follows by a division in
+        Fourier space, up to ``finest``, and nothing finer is taken from the templates.
 
         **Whatever else the detector did is in the templates too**, such as charge that
         spreads or couples between pixels. Leave it out of the hardware of the detector
@@ -207,7 +209,8 @@ class MeasuredSpots(AbstractSpots):
         Args:
             per_pixel: Light in a pixel whose center is ``(k - center) * step_px`` from
                 the place of the spot, shape (W, Fy, Fx, N, N), in any unit.
-            step_px: Distance between these places of the pixel, in pixels.
+            step_px: Distance between these places of the pixel, in pixels, at most
+                ``0.35 / finest``.
             wavelengths_nm: As for the class.
             field_x_px: As for the class.
             field_y_px: As for the class.

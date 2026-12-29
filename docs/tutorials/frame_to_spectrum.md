@@ -9,7 +9,8 @@ kernelspec:
 
 A spectrograph with lenslets takes the spectrum of every place in an image at one time. This page
 draws a frame of one, finds the spectra in it, and measures the spectrum of a planet with its
-errors.
+errors. It needs `chargedup` for the detector and the extra `viz` for the plots:
+`pip install 'coronachrome[viz]' chargedup`.
 
 ## The spectrograph
 
@@ -33,7 +34,7 @@ from optixstuff import FramePlan
 from optixstuff.light import Image
 from optixstuff.spectral import Band
 
-enable_x64()
+enable_x64()  # the spectrograph and the fits need double precision
 
 from coronachrome import (
     LensletSpectrograph,
@@ -65,11 +66,23 @@ The spots of two neighboring lenslets are 13.4 pixels apart. The array is turned
 of one lenslet would run into the next one on its row. A spot is two pixels wide, and light whose
 wavelength is 2 percent longer falls two pixels further on.
 
+A lenslet is 0.011 arcsec on a side. The spectrograph needs at least four samples of the light per
+$\lambda/D$ at the shortest wavelength, and it takes two along the side of a lenslet (`samples=2`),
+so a lenslet may be at most $\lambda/2D$ wide there. A round mirror of 25 m$^2$, the area that
+`gain` takes below, is 5.6 m across, and for it $\lambda/2D$ at 600 nm is 0.011 arcsec.
+
+The detector has 230 rows and 250 columns. It has to hold every spectrum and the reach of its spots,
+five standard deviations at the longest wavelength for round spots. `camera.check_detector` refuses
+a smaller detector, and so does `lenslet_response`. A spot that is two pixels wide needs
+`oversample=2` in the detector, and then a pixel is right to 1e-8 of its peak.
+
 ## The light that comes in
 
 The light here is a planet with a dip in its spectrum at 665 nm, and an uneven glow around it that
 is left of its star. `light` gives both at one wavelength, on the samples at which the spectrograph
-wants it.
+wants it. It is an `Image`: a density per square arcsec on `camera.cells()`, with the status words 0
+(nothing marked), no named axes, and a cutoff, the highest frequency in it, of 0.24 cycles per
+sample. `disperse_density` takes light with a cutoff of at most a quarter of a cycle per sample.
 
 ```{code-cell} ipython3
 cells = camera.cells()
@@ -112,8 +125,11 @@ ax.set(xlabel="x [arcsec]", ylabel="y [arcsec]", title="The planet is in the cir
 
 `camera.disperse_density` puts the light of one wavelength on the detector. A frame is the sum
 over the wavelengths of the band, and `camera.rule` gives as many of them as the spectra need to be
-smooth. `gain` is the number of electrons that a flux of one gives: the area of the mirror, times
-what the optics and the detector keep, times the time.
+smooth: the nodes `rule.nodes_nm`, and the width in nm that each node stands for, `rule.weights_nm`.
+Its pieces of the band are the channels of `lenslet_response` when no `edges_nm` are given. `gain`
+is, at each node, the number of electrons that a flux of one photon per second, square meter and nm
+gives: the area of the mirror, times what the optics and the detector keep, times the time
+(`plan.live_time_s`), times the width of the node.
 
 ```{code-cell} ipython3
 plan = FramePlan(frame_time_s=3600.0, n_frames=10)
@@ -161,10 +177,18 @@ no_marks = np.zeros(frame.shape, np.int32)
 first = extract_cube(detector.law(dark, plan, 0), frame, no_marks, response)
 ```
 
+A **law**, from `detector.law` with the charge as its first argument, is what the detector expects of
+its pixels: their mean, their noise and their status words. The first law is that of a dark frame.
+`no_marks` are the status words of the frame, one integer per pixel whose bits mark what is wrong
+with it. A bad pixel gets the bit `hwoutils.status.PIXEL_UNKNOWN`, and `extract_cube` leaves it out.
+
 The noise of a pixel is made by its light, so the weights need the light, which is what is being
 measured. **Do not take it from the frame itself.** A pixel that came out low by chance would get a
 small noise and too much weight, and all fluxes would come out low. Take it from a smooth model: the
-frame that the first cube predicts.
+frame that the first cube predicts. The second law takes its noise at the light of this model, and
+its mean from `detector.read_out(dark, plan)`, the record of a dark frame. The mean must hold no
+light of the lenslets, or that light is missing in the cube. `[None]` gives the mean the axis of
+the one frame that a law of `extract_cube` holds.
 
 ```{code-cell} ipython3
 model = response.frame(first.flux)
@@ -236,6 +260,9 @@ ax.errorbar(middle, flux, error, np.diff(edges_nm) / 2, fmt="o", label="measured
 ax.set(xlabel="wavelength [nm]", ylabel="photons / s / m$^2$ / nm", ylim=(0, None))
 ax.legend();
 ```
+
+A lenslet with an unknown channel has a flux of NaN there and an infinite variance. Leave such
+lenslets out of these sums, or the spectrum comes out as NaN.
 
 This works because the glow is known here exactly. The glow of a real star is known to some percent
 only, and then every lenslet is wrong in the same direction. A cube does not hold that error. For

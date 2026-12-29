@@ -18,7 +18,9 @@ each of them.
 | `spots` | the shape of a spot | `RoundSpots` | `MeasuredSpots.from_pixels` |
 | `share` | the share of its light that a lenslet passes | `1` | a flat field, an array (n, n) |
 
-All lengths on the detector are in pixels, because pixels are what a calibration measures.
+In `places` and `spots` all lengths on the detector are in pixels, because pixels are what a
+calibration measures. The spectrograph itself counts them in arcsec, with `pixel_arcsec` arcsec to
+a pixel.
 
 ## Where the spots fall
 
@@ -31,7 +33,9 @@ $$
 \text{shift}, \qquad u = \ln(\lambda / \lambda_0),
 $$
 
-with $p$ the pitch in pixels and $(x, y)$ the lenslet in pitches from the middle of the array. For
+with $p$ the pitch in pixels and $(x, y)$ the place of the lenslet in the focal plane, in pitches
+from the middle of the array and turned with it by `angle_rad` (`coronachrome.places.lattice`). The
+coefficient $b_{kmn}$ is `bend_px[:, k, m, n]`, x first and y second, in pixels. For
 straight spectra on a square grid only the terms with $m = n = 0$ are left.
 
 The testbed PISCES of the Roman coronagraph shows how much this matters. Its lenslets lie up to 33
@@ -72,19 +76,22 @@ ax.set_title("Spectra of a square array (gray) and of a distorted one");
 
 A spot is an image of the pupil with spikes from the edges of the square lenslet, and its focus
 changes over the detector. {class}`~coronachrome.MeasuredSpots` holds a template for each of some
-wavelengths and places, and mixes the nearest ones.
+wavelengths and places, and mixes the nearest ones. Their wavelengths must cover the band of the
+spectrograph, or it refuses them, unless there is a single template, which then holds at every
+wavelength.
 
 **A detector never shows the spot itself.** It shows the light in its pixels. When the same spot
 falls at many places between the pixels, the values together make up the light in a pixel against its
-distance from the spot. That is the template that CHARIS and CRISPY keep in their files.
+distance from the spot. That is what the measured templates of CHARIS and CRISPY hold.
 `MeasuredSpots.from_pixels` takes the pixel out again, because the detector of the simulation puts it
 back. Whatever else the detector did, such as charge that spreads, stays in the template. Leave it
 out of the hardware that reads the spots, or it counts twice.
 
 ## How much light each lenslet passes
 
-A flat field shows every lenslet the same light, so its cube shows the shares: extract it with
-`share=1` and divide by the mean. In CHARIS the shares vary by 20 percent, and in PISCES by 8
+A flat field shows every lenslet the same light, so its cube shows the shares: build the
+spectrograph with `share=1`, extract the cube of the flat field with its `lenslet_response`, and
+divide by the mean. In CHARIS the shares vary by 20 percent, and in PISCES by 8
 percent. Average several flat fields: two of PISCES at different wavelengths differ by 6 percent from
 lenslet to lenslet, because the templates and the pixels are not known better. The shares are one
 number per lenslet and not one per wavelength, because CHARIS found them the same at all wavelengths
@@ -104,8 +111,9 @@ corners of CRISPY do, and its channels come out as unknown.
 | shift and turn of all spots | `places.shift_px`, `places.turn_rad` | one night. One flat field of one color gives them |
 | angle of the array in the focal plane | `angle_rad` | as long as the array sits in its mount. A star that is moved over the array gives it |
 
-All of them are arrays that a fit can free. Two pairs look the same to a flat field: `turn_rad` and
-`angle_rad` both turn the spots, and `shift_px` and the constant of `bend_px` both move them. Hold one
+All of them are arrays that a fit can free. Of the spots, these are the templates of
+`MeasuredSpots`: `RoundSpots.sigma_px` is a fixed number. Two pairs look the same to a flat field:
+`turn_rad` and `angle_rad` both turn the spots, and `shift_px` and the constant of `bend_px` both move them. Hold one
 of each pair, or give it a prior.
 
 ## What a file has to hold
@@ -120,12 +128,15 @@ The software of CHARIS and CRISPY keeps most of this. For CRISPY the parts are:
 
 % Not run: it reads the files of an instrument.
 ```python notest
-from astropy.io import fits
-from coronachrome import MeasuredSpots
+import numpy as np
+from astropy.io import fits  # pip install astropy
+from coronachrome import MeasuredSpots, SpotPlaces
 from coronachrome.places import read_lamsol
 
 # Supply waves, the wavelengths in nm of the spot files, and the measured angle in radians.
+# The numbers are those of a detector of 1056 columns and 1032 rows, with the axis in its middle.
 nm, x_px, y_px = read_lamsol("lamsol.dat", n_lenslets=108, axis_px=(527.5, 515.5))
+# 520 and 508 pixels from the axis are 8 pixels inside the edges of that detector.
 beside = (abs(x_px) > 520) | (abs(y_px) > 508)  # lenslets that the detector never saw
 places = SpotPlaces.from_centroids(
     nm, np.where(beside, np.nan, x_px), np.where(beside, np.nan, y_px), angle_rad=angle
@@ -140,9 +151,11 @@ spots = MeasuredSpots.from_pixels(
     field_y_px=1032 * middles,
     center=21,
 )
+share = fits.getdata("lenslet_flat.fits").T  # the file has lenslet [i, j]
 ```
 
-Read like this, the files of PISCES reproduce one of its own flat fields at 660 nm, with 5,770 spots:
+Read like this, the files of PISCES, which have the form of those of CRISPY, reproduce one of its
+own flat fields at 660 nm, with 5,770 spots:
 19 percent of the light is left over, summed as absolute differences over the pixels of the spots. The
 noise of the pixels makes 5 of these. Round spots with a standard deviation of 1 pixel leave 34 percent. The places agree with the table of centroids that CRISPY keeps to
 2e-4 pixels in the median and 5e-3 at most.
@@ -155,5 +168,6 @@ Four facts are **not** in these files, and a file of an instrument should state 
   hold the first, and the simulated ones the second;
 - the wavelengths at which the places were measured and those at which the polynomial was smoothed.
 
-Templates from the wave optics of a lenslet come from `physicaloptix.psflet_pack`, and
-`MeasuredSpots.from_pack` reads them.
+Templates from the wave optics of a lenslet come from `physicaloptix.psflet_pack`.
+`MeasuredSpots.from_pack` reads a pack for one place in the field. The templates of a pack for
+several places go to `MeasuredSpots.from_pixels`, with their places on the detector.
