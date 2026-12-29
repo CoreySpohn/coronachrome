@@ -1,6 +1,6 @@
 """Moving rectangular facets and the disjoint openings of a virtual slit."""
 
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING
 
 import equinox as eqx
 import jax
@@ -166,7 +166,6 @@ class SlicerTrain(eqx.Module):
     relay: "SlicerRelay"
     slits: Openings
     geometry: GratingGeometry
-    cycles: ClassVar[float] = 0.2
 
     def __check_init__(self):
         """Require a registered opening for each beam."""
@@ -175,10 +174,7 @@ class SlicerTrain(eqx.Module):
             self.slits.angle_rad is not None
             or len(self.slicer.facets.size_arcsec) != n
             or self.relay.path_nm.shape != (n,)
-            or (
-                isinstance(self.geometry, GratingGeometry)
-                and len(self.geometry.incident) != n
-            )
+            or len(self.geometry.incident) != n
         ):
             raise ValueError("give one aligned opening per pupil mirror and facet")
 
@@ -232,31 +228,3 @@ class SlicerTrain(eqx.Module):
         bandwidth = (r.stop_m + 2 * abs(r.stop_center_m)) * arcsec2rad / (nm * nm2m)
         cut, facets = self.slicer.cut(data, bandwidth)
         return r.reimage(cut, facets, self._nodes(nm), nm)
-
-    def _coordinates(self, nm, grid):
-        g = self.geometry
-        if max(abs(grid.center_x), abs(grid.center_y)) > eps(float) ** (-1 / 2):
-            raise ValueError("recenter unresolved detector samples")
-        a, b = (jnp.asarray(t / g.pixel_arcsec) for t in grid.regular_axes())
-        return g.inverse(a[None], b[:, None], nm)
-
-    def waves(self, prepared: Array, nm: Array, grid: PixelGrid) -> Array:
-        """Fields before piston, indexed by slice, copy, row and column.
-
-        The squared modulus is a density per square detector arcsec.
-        Cache these responses only for fixed illumination and optics.
-        """
-        g, r = self.geometry, self.relay
-        x, y, area = self._coordinates(nm, grid)
-        nodes = self._nodes(nm)
-        center = self.slits.centers_arcsec
-        waves = r.diffract(
-            prepared,
-            nodes,
-            center,
-            x,
-            y,
-            nm,
-            registration=g.registration(nodes, center),
-        )
-        return waves * jnp.sqrt(area)

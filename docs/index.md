@@ -1,8 +1,8 @@
 # coronachrome
 
 Model images and spectra from an image slicer or a lenslet array in JAX.
-The [image slicer example](tutorials/slicer) follows a star and a planet through the
-NIRSpec gratings to two detector images.
+Use `slicer_image` for integrated lines or a continuum. The G395H example
+in instrumentarium shows how to supply entrance fields and calibration.
 
 An array of small lenses in the focal plane takes the light of every place in an image, and a prism
 spreads the light of each lens into a short spectrum on the detector. `coronachrome` has
@@ -36,7 +36,6 @@ for the Roman coronagraph (Rizzo et al. 2017), and the extraction that of CHARIS
 :hidden:
 
 tutorials/frame_to_spectrum
-tutorials/slicer
 ```
 
 ```{toctree}
