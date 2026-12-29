@@ -8,8 +8,10 @@ import pytest
 from hwoutils import PrecisionError
 from hwoutils.testing import ulps
 from jax.test_util import check_grads
+from optixstuff.grids import PixelGrid
+from physicaloptix import SlicerRelay
 
-from coronachrome import GratingGeometry
+from coronachrome import GratingGeometry, SlicerTrain, slicer_image, slicer_response
 
 
 @pytest.fixture(scope="module")
@@ -114,4 +116,58 @@ def test_wheel(geometry):
         eps=1.0e-5,
         atol=1.0e-4,
         rtol=1.0e-4,
+    )
+
+
+@pytest.mark.float64_only(reason="integrated coherent response")
+@pytest.mark.medium(reason="a small spectrum through the full grating")
+def test_sliced_spectrum(geometry):
+    """Fails if light wraps over an edge, bad pixels leak or colors interfere.
+
+    A tripled photon count from two independent lines at the same wavelength
+    must give three times the original image. A unit of flux clipped on the
+    left must never appear on the right.
+    """
+    plane = jnp.array(
+        [[[0.0, 0.0], [0.05, 0.0], [0.0, 0.05]], [[0.0, 0.0], [20.0, 0.0], [0.0, 20.0]]]
+    )
+    g = eqx.tree_at(lambda p: p.camera, geometry, plane)
+    # The transverse reflection puts the center on row zero.
+    grid = PixelGrid.regular((44, 44), 0.04, "arcsec")
+    relay = SlicerRelay(
+        [[1.0, 1.0]],
+        [[0.0, 0.0]],
+        [[0.0, 0.0]],
+        (1.0, 1.0),
+        np.zeros((2, 2)),
+        np.zeros((1, 2, 2)),
+        [0.0],
+    )
+    t = SlicerTrain.from_calibration(g, relay, grid, (56, 48), (48, 40))
+    data = jnp.ones((1, *grid.shape)) + 0j
+    bad = jnp.zeros(g.chip_shape, bool).at[0, 5].set(True)
+    nm = jnp.array([500.0, 500.0])
+    flux = jnp.array([[1.0], [2.0]])
+
+    @eqx.filter_jit
+    def spectrum(t, data, bad, nm, flux):
+        return slicer_image(t, lambda w: data, nm, flux, bad, box=(3, 3))
+
+    result = spectrum(t, data, bad, nm, flux)
+    response = eqx.filter_jit(slicer_response)(
+        t, eqx.filter_jit(SlicerTrain.prepare)(t, data, nm[0]), nm[0], box=(3, 3)
+    )
+    assert np.isnan(result[0, 5]) and result[1, 5] > 0
+    np.testing.assert_allclose(
+        result[1, 4:7], 3 * response.boxes[0, 0, 2], rtol=0, atol=ulps(128, 1.0)
+    )
+    assert np.all(np.asarray(result[-1]) == 0)
+    check_grads(
+        lambda f: response.add(jnp.zeros((2, 7)), f),
+        (flux[:1],),
+        order=2,
+        modes=("fwd", "rev"),
+        eps=1e-4,
+        atol=1e-4,
+        rtol=1e-4,
     )

@@ -1,7 +1,7 @@
 # coronachrome
 
 Model images and spectra from an image slicer or a lenslet array in JAX.
-The [image slicer example](tutorials/slicer) follows a point through the
+The [image slicer example](tutorials/slicer) follows a star and a planet through the
 NIRSpec gratings to two detector images.
 
 An array of small lenses in the focal plane takes the light of every place in an image, and a prism

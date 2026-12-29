@@ -19,7 +19,13 @@ from scipy.spatial import cKDTree
 from coronachrome.lenslets import LensletSpectrograph
 from coronachrome.measure import _channels
 
-__all__ = ["LensletResponse", "SpectralCube", "extract_cube", "lenslet_response"]
+__all__ = [
+    "LensletResponse",
+    "PixelResponse",
+    "SpectralCube",
+    "extract_cube",
+    "lenslet_response",
+]
 
 _SEEN = 1e-8  # tol: algorithm, a pixel is not known better than this over the peak
 """A pixel with a smaller share of the brightest one of its channel holds nothing."""
@@ -32,6 +38,45 @@ _OPEN = 1e10  # tol: algorithm, variance over that of a channel by itself
 _ROUNDING = 1e-12  # tol: algorithm, share of the largest value that is none
 _BATCH = 32
 """Lenslets whose pixels are in memory at one time."""
+
+
+class PixelResponse(eqx.Module):
+    """Integrated light in rectangular patches of one detector.
+
+    Each row of boxes (L, C, h, w) is an independent input. Each column
+    is a spectral channel for a lenslet, or a disjoint region of the
+    same monochromatic image for a slicer. First (L, C, 2) gives the
+    integer row and column of each upper left corner in science pixels.
+    Regions may extend beyond the chip. There is no renormalization.
+    """
+
+    boxes: Array
+    first: Array
+
+    def __check_init__(self):
+        """Require an integer detector origin for each patch."""
+        if self.boxes.ndim != 4 or self.first.shape != (*self.boxes.shape[:2], 2):
+            raise ValueError("give one row and column per response box")
+        if not jnp.issubdtype(self.first.dtype, jnp.signedinteger):
+            raise ValueError("pixel indices must be signed integers")
+
+    def add(self, image: Array, flux: Array) -> Array:
+        """Add the light of each input and region (L, C) to a 2D frame."""
+        if image.ndim != 2 or flux.shape != self.boxes.shape[:2]:
+            raise ValueError("give one frame and one flux per response box")
+        rows, columns = self._pixels(self.first)
+        return image.at[rows[..., :, None], columns[..., None, :]].add(
+            flux[..., None, None] * self.boxes,
+            mode="drop",
+            wrap_negative_indices=False,
+        )
+
+    def _pixels(self, first):
+        """Return rows and columns of boxes, shapes (..., h) and (..., w)."""
+        return tuple(
+            first[..., axis, None] + jnp.arange(size, dtype=jnp.int32)
+            for axis, size in enumerate(self.boxes.shape[-2:])
+        )
 
 
 class LensletResponse(eqx.Module):
@@ -79,23 +124,12 @@ class LensletResponse(eqx.Module):
         flux = jnp.asarray(flux)
         flux = flux.reshape(flux.shape[0], -1)[:, self.lenslets].T
         flux = jnp.where(jnp.isfinite(flux), flux, 0.0)
-        rows, columns = self._pixels(self.first)
-        return (
-            jnp.zeros(self.shape)
-            .at[rows[..., :, None], columns[..., None, :]]
-            .add(
-                flux[..., None, None] * self.boxes,
-                mode="drop",
-                wrap_negative_indices=False,
-            )
-        )
+        return self.pixels.add(jnp.zeros(self.shape, self.boxes.dtype), flux)
 
-    def _pixels(self, first):
-        """Return the rows and the columns of boxes, shapes (..., h) and (..., w)."""
-        return tuple(
-            first[..., axis, None] + jnp.arange(size, dtype=jnp.int32)
-            for axis, size in enumerate(self.boxes.shape[-2:])
-        )
+    @property
+    def pixels(self) -> PixelResponse:
+        """Integrated patches without lenslet extraction metadata."""
+        return PixelResponse(self.boxes, self.first)
 
 
 class SpectralCube(eqx.Module):
@@ -364,7 +398,7 @@ def _normal(response, weights, data, which=None):
 
         def columns_of(other):
             """Return what each channel of a lenslet adds to this window, or nothing."""
-            at = response._pixels(response.first[other] - start)
+            at = response.pixels._pixels(response.first[other] - start)
             at = jnp.arange(count)[:, None, None], at[0][:, :, None], at[1][:, None, :]
             boxes = jnp.where(other >= 0, response.boxes[other], 0.0)
             empty = jnp.zeros((count, *response.window))

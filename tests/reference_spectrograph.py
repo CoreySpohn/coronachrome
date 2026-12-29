@@ -1,14 +1,16 @@
-"""Sample one detector view of a field-sensitive spectrograph."""
+"""Reference camera for checking curved and affine slit calculations."""
 
 import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
+from hwoutils.constants import arcsec2rad, nm2m
 from hwoutils.interpolation import interp_linear
 from hwoutils.leaves import as_float64, refuse_if, require_range
 from hwoutils.numerics import same
 from hwoutils.precision import require_float64
 from hwoutils.quadrature import gauss_legendre_rule
+from hwoutils.status import PIXEL_UNKNOWN
 from jaxtyping import Array, ArrayLike
 from optixstuff.camera import AbstractCamera
 from optixstuff.grids import PixelGrid
@@ -16,6 +18,8 @@ from optixstuff.light import BandRule, FocalField, Image
 from optixstuff.spectral import Band, _lagrange
 
 from coronachrome.grating import GratingGeometry
+from coronachrome.places import rotate
+from coronachrome.slicer import SlicerTrain
 
 
 class LinearGratingGeometry(eqx.Module):
@@ -207,3 +211,77 @@ class Spectrograph(AbstractCamera):
             integrate, initial, (colors, indices, valid, basis)
         )
         return Image(data, words, grid, (), "density", self.train.cutoff(self.band))
+
+
+class ReferenceTrain(SlicerTrain):
+    """Direct pixel densities, input status propagation and affine controls."""
+
+    geometry: GratingGeometry | LinearGratingGeometry
+
+    def _extent_px(self, band):
+        """Bound the affine image over the band for the detector size check."""
+        g = self.geometry
+        center = jnp.stack(g.forward(*self.slits.centers_arcsec.T, g.reference_nm), 1)
+        dx, dy = self.slits.size_arcsec.T / (2 * abs(jnp.asarray(g.scales))[:, None])
+        radius = jnp.stack((dx + abs(g.shear) * dy, dy), 1)
+        shift = (
+            jnp.asarray([band.low_nm, band.high_nm]) - g.reference_nm
+        ) / g.wavelength_nm_per_px
+        return jnp.stack((center - radius, center + radius))[:, :, None] + jnp.stack(
+            (shift, shift * 0), 1
+        )
+
+    def _marks(self, status, nm, grid):
+        """Propagate flags within 40 input samples and 40 grating lobes.
+
+        This finite neighborhood only limits flags. All diffraction
+        tails still contribute to the complex field.
+        """
+        f, cells = self.slicer.facets, self.cells()
+        a, b = cells.regular_axes()
+        x, y, _ = self._coordinates(nm, grid)
+        radius = f.size_arcsec / 2
+        if f.angle_rad is not None:
+            c, s = rotate(1, 0, f.angle_rad[:, None])
+            radius = abs(c) * radius + abs(s) * radius[:, ::-1]
+        radius += 40 * cells.step
+        frequency = jnp.asarray(self.relay.grating_m) * arcsec2rad / (nm * nm2m)
+        reach = self._bounds(frequency)[1] + 40 / frequency
+
+        def mark(i, words):
+            cx, cy = f.centers_arcsec[i]
+            hit = (abs(a - cx) <= radius[i, 0]) & (abs(b[:, None] - cy) <= radius[i, 1])
+            bits = jnp.bitwise_or.reduce(jnp.where(hit, status, 0), axis=None)
+            u, v = self.slits.centers_arcsec[i]
+            near = (abs(x - u) <= reach[i, 0]) & (abs(y - v) <= reach[i, 1])
+            return words | jnp.where(near, bits, 0)
+
+        return jax.lax.fori_loop(
+            0, len(radius), mark, jnp.zeros(grid.shape, status.dtype)
+        )
+
+    def render(self, prepared, nm, grid, weights, status, band):
+        """Combine paths coherently, then weight independent intensities."""
+        waves = self.waves(prepared, nm, grid)
+        r = self.relay
+        total = jnp.einsum("s,scyx->cyx", r.phase(nm), waves)
+        density = jnp.einsum("c,cyx->yx", weights, total.real**2 + total.imag**2)
+        words = self._marks(status, nm, grid)
+        words |= jnp.where(density < 0, PIXEL_UNKNOWN, 0)
+        return Image(density, words, grid, (), "density", self.cutoff(band))
+
+    def cutoff(self, band):
+        """Enclose the blue grating difference set on both detector axes."""
+        g = self.geometry
+        fx, fy = self.relay.grating_m
+        if isinstance(g, GratingGeometry):
+            return 2 * max(fx, fy) * arcsec2rad / (band.low_nm * nm2m)
+        fx *= abs(g.across_arcsec_per_px / g.along_arcsec_per_px)
+        return max(fx, fy + abs(g.shear) * fx) * arcsec2rad / (band.low_nm * nm2m)
+
+    def check_power(self, images, budget):
+        """Reject spectral interpolation outside the passive domain."""
+        used = jnp.sum(abs(images) ** 2, axis=(0, 2, 3))
+        return refuse_if(
+            ~(used <= budget), images, "interpolated power exceeds input, refine table"
+        )

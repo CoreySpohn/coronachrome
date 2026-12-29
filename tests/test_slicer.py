@@ -17,14 +17,9 @@ from optixstuff.grids import PixelGrid
 from optixstuff.light import BandRule, FocalField
 from optixstuff.spectral import Band
 from physicaloptix import SlicerRelay
+from reference_spectrograph import LinearGratingGeometry, ReferenceTrain, Spectrograph
 
-from coronachrome import (
-    ImageSlicer,
-    LinearGratingGeometry,
-    Openings,
-    SlicerTrain,
-    Spectrograph,
-)
+from coronachrome import ImageSlicer, Openings
 
 pytestmark = pytest.mark.float64_only(reason="coherent camera uses FocalField")
 
@@ -53,7 +48,7 @@ def setup():
         (36, 30),
     )
     camera = Spectrograph(
-        Band(990, 1010), SlicerTrain(ImageSlicer(facets, grid), relay, slits, g)
+        Band(990, 1010), ReferenceTrain(ImageSlicer(facets, grid), relay, slits, g)
     )
     x, y = grid.coordinates()
     field = FocalField(
@@ -126,8 +121,8 @@ def test_pairs_and_new_wavefront(setup):
 
     t = camera.train
     pairs = tuple(combinations(range(5), 2))
-    waves = eqx.filter_jit(SlicerTrain.waves)(
-        t, eqx.filter_jit(SlicerTrain.prepare)(t, field.data, nm), nm, grid
+    waves = eqx.filter_jit(ReferenceTrain.waves)(
+        t, eqx.filter_jit(ReferenceTrain.prepare)(t, field.data, nm), nm, grid
     )
     own = jnp.einsum("c,scyx->yx", field.weights, abs(waves) ** 2)
     i, j = np.asarray(pairs).T

@@ -10,14 +10,9 @@ from optixstuff.light import FocalField
 from optixstuff.spectral import Band
 from optixstuff.testing_camera import check_camera
 from physicaloptix import SlicerRelay
+from reference_spectrograph import LinearGratingGeometry, ReferenceTrain, Spectrograph
 
-from coronachrome import (
-    ImageSlicer,
-    LinearGratingGeometry,
-    Openings,
-    SlicerTrain,
-    Spectrograph,
-)
+from coronachrome import ImageSlicer, Openings
 
 pytestmark = pytest.mark.float64_only(reason="coherent camera uses FocalField")
 
@@ -44,7 +39,7 @@ def test_open_image():
         [0, 0],
     )
     g = LinearGratingGeometry(1000.0, 2.0, 0.1, 0.1)
-    camera = Spectrograph(Band(996, 1004), SlicerTrain(strips, relay, facets, g))
+    camera = Spectrograph(Band(996, 1004), ReferenceTrain(strips, relay, facets, g))
     detector = PixelGrid.regular((32, 140), 0.1, "arcsec")
     samples = PixelGrid.regular((80, 350), 0.04, "arcsec")
     width = 0.107
@@ -96,7 +91,7 @@ def test_steered_spots():
     )
     g = LinearGratingGeometry(1000.0, 2.0, 0.1, 0.1)
     camera = Spectrograph(
-        Band(995, 1005), SlicerTrain(ImageSlicer(facets, sky), relay, slits, g)
+        Band(995, 1005), ReferenceTrain(ImageSlicer(facets, sky), relay, slits, g)
     )
     x, y = sky.coordinates()
     wave = (

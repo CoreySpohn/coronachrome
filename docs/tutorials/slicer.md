@@ -1,19 +1,13 @@
-# From an image slicer to two NIRSpec detectors
+# G395H, a star and companions on both detectors
 
-A strip mirror cuts a complex image. A pupil mirror refocuses that piece
-through its own finite opening. The collimator maps all openings into one
-plane. The common grating clips the transformed wave. At each detector
-position add the complex contributions from one point before squaring.
-Different points and wavelengths add as powers.
-
-## A point at the seam between slices 0 and 2
-
-Use the matching versions of physicaloptix and instrumentarium and install
-stdatamodels with its JWST ASDF extensions. Download each basename returned
-by `nirspec_files("G395H")` from the [CRDS reference directory](https://jwst-crds.stsci.edu/unchecked_get/references/jwst/)
-into `refs/`. This example uses F290LP and context jwst_1584.pmap.
-It makes a small pixel image around the central ray of slice 0 at a different
-wavelength on each chip. Coordinates start at pixel zero in science orientation.
+Use matching versions of coronachrome, physicaloptix and instrumentarium,
+plus stdatamodels with its JWST ASDF extensions. Put the files named by
+`nirspec_files("G395H")` in `refs/` from the
+[CRDS reference directory](https://jwst-crds.stsci.edu/unchecked_get/references/jwst/).
+This example uses F290LP, context 1584, a square 6.5 m pupil and equal
+optical paths. Two narrow lines make a small runnable example. Each
+source has an across and along position in rectified arcsec and a
+detected photon count per line before clipping by the modeled stops.
 
 ```python
 from contextlib import ExitStack
@@ -24,65 +18,57 @@ import numpy as np
 from hwoutils.constants import arcsec2rad, nm2m
 from hwoutils.precision import enable_x64
 from instrumentarium.nirspec import nirspec_files, read_nirspec_geometry
-from optixstuff.grids import Image, Measure, PixelGrid, footprint_overlap, integrate_footprints
-from optixstuff.light import FocalField
-from optixstuff.spectral import Band
+from optixstuff.grids import PixelGrid
 from physicaloptix import SlicerRelay
 from stdatamodels.jwst import datamodels
-
-from coronachrome import GratingGeometry, SlicerTrain, Spectrograph
+from coronachrome import GratingGeometry, SlicerTrain, slicer_image
 
 enable_x64()
-mode = "G395H"
 sky = PixelGrid.regular((226, 226), 0.025, "arcsec")
 stop = (16.6, 7.9)
 zero = np.zeros((30, 2))
 relay = SlicerRelay([stop] * 30, zero, zero, stop, np.zeros((2, 2)),
                     np.zeros((30, 2, 2)), np.zeros(30))
-disperse = eqx.filter_jit(Spectrograph.disperse)
+xy = jnp.array([[0.02, 0.01], [0.18, 0.28]])
+colors = jnp.array([3440., 4630.])
+photons = jnp.array([[1.e6, 10.], [8.e5, 16.]])
+bad = jnp.zeros((2048, 2048), bool)
+
+@eqx.filter_jit
+def expose(train, points, wavelengths, counts, mask):
+    x, y = train.cells().regular_axes()
+    a, b = points.T[:, :, None]
+
+    def field(nm):
+        d = 6.5 * arcsec2rad / (nm * nm2m)
+        return d * jnp.sinc(d * (x-a))[:, None] * jnp.sinc(d * (y-b))[:, :, None] + 0j
+
+    return slicer_image(train, field, wavelengths, counts, mask)
+
 images = {}
 with ExitStack() as stack:
-    refs = {n: stack.enter_context(datamodels.open("refs/" + n))
-            for n in nirspec_files(mode).values()}
-    for chip, nm in [("NRS1", 3440.), ("NRS2", 4630.)]:
-        params, files = read_nirspec_geometry(refs, mode, chip)
+    files = {n: stack.enter_context(datamodels.open("refs/" + n))
+             for n in nirspec_files("G395H").values()}
+    for chip in ("NRS1", "NRS2"):
+        params, _ = read_nirspec_geometry(files, "G395H", chip)
         g = GratingGeometry(**params)
         train = SlicerTrain.from_calibration(g, relay, sky, (276, 40), (128, 40))
-        camera = Spectrograph(Band(*g.band_nm), train)
-        f = train.slicer.facets
-        cx, cy = f.centers_arcsec[0]
-        seam = cx + f.size_arcsec[0, 0] / 2
-        x, y = sky.regular_axes()
-        d = 6.5 * arcsec2rad / (nm * nm2m)
-        wave = d * jnp.sinc(d * (x - seam)) * jnp.sinc(d * (y[:, None] - cy))
-        field = FocalField(wave[None] + 0j, [1.], 0, sky, 12.)
-        a, b = (round(float(z)) for z in g.detector(0, 0., 0., nm))
-        tile = PixelGrid.regular((5, 5), g.pixel_arcsec, "arcsec", center=(2-a, 2-b))
-        fine = tile.refined(8)
-        result = disperse(camera, field, jnp.asarray(nm), fine)
-        samples = Image(result.data, fine, (), Measure.density("grid"), "photons")
-        images[chip] = integrate_footprints(samples, footprint_overlap(fine, tile))
+        images[chip] = expose(train, xy, colors, photons, bad)
 ```
 
-## What the calculation assumes
+Each array is in science order, row then column. Pass a separate boolean
+mask for each chip to mark bad pixels with NaN. To add a disk, append its
+sample positions and photon columns. Refine the spatial sampling until
+the answer stabilizes. A fixed celestial direction needs the wavelength
+dependent sky mapping. Supply complex telescope fields in place of the
+sinc product for a measured pupil. Apply calibrated wheel offsets in
+radians to the first two entries of `g.angles_rad` before building the train.
 
-The reference files give geometry. Here the source has a square 6.5 m
-pupil, projected mirror and grating widths are 16.6 by 7.9 m, and paths
-are equal. These are illustrative choices. The entrance is rectified in
-local across and along arcsec with adjacent widths joined in sky order.
-Each clear opening has the corresponding geometric strip size. Orders
-are along then across. Increase them if the sampling check fails.
-
-The detector arcsec is a length unit. Both the curved slit placement
-and the inverse camera map include area factors. `disperse` gives density
-per square detector arcsec. Refine the pixel grid until the integral
-converges. Retain the returned status flags when handling bad inputs.
-One positive pupil path slope moves the focus toward increasing position.
-The first two wheel angles are shared pitch and yaw in radians.
-
-For a spectrum, `band_image` interpolates the field at the openings and
-keeps the grating and trace at each fine wavelength. Check against direct
-samples. With fixed optics, `train.prepare(field.data, nm)` is reusable
-across tiles and chips. `train.waves(prepared, nm, grid)` exposes each
-complex response before piston. Multiply by `relay.phase(nm)` and sum
-the slices before forming intensity templates for a linear fit.
+For a continuum, multiply spectral rates by elapsed time, throughput and
+bin width once. Start at 0.12 nm for 2900 to 5200 nm and check convergence.
+Process blocks and sum the images. A full recalculation is expensive.
+For fixed fields cache `t = slicer_response(train, train.prepare(data, nm), nm)`
+from `coronachrome`. Use `t.add(image, jnp.broadcast_to(counts[:, None],
+t.boxes.shape[:2]))` with a vector of counts at that color. Mask last.
+Each 51 by 21 patch includes every interfering beam. Wings beyond the
+windows are lost. Compare `box=(51, 31)` before trusting faint structure.
