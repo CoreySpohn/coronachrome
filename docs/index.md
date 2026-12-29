@@ -1,7 +1,8 @@
 # coronachrome
 
 Model images and spectra from an image slicer or a lenslet array in JAX.
-Use `slicer_image` for integrated lines or a continuum. The G395H example
+Use `SlicerSpectrograph.disperse` for one wavelength or `band_image` for
+integrated lines or a continuum. The G395H example
 in instrumentarium shows how to supply entrance fields and calibration.
 
 An array of small lenses in the focal plane takes the light of every place in an image, and a prism

@@ -9,9 +9,29 @@ import numpy as np
 from hwoutils.leaves import as_float_leaf, require_range
 from jaxtyping import Array, ArrayLike
 
-__all__ = ["SpotPlaces", "lattice", "read_lamsol"]
+__all__ = ["SpotPlaces", "fit_plane", "lattice", "read_lamsol"]
 
 _SHORTEST_NM = 30.0  # tol: physical, below it a wavelength was given in micrometers
+
+
+def _fit(columns, values, rcond=None):
+    scale = np.linalg.norm(columns, axis=0)
+    fit, _, rank, _ = np.linalg.lstsq(
+        columns / np.where(scale, scale, 1), values, rcond=rcond
+    )
+    if rank < len(scale):
+        raise ValueError("coefficients open: measure more spots or use a lower order")
+    return fit / scale[:, None]
+
+
+def _terms(order):
+    return [(m, n) for m in range(order + 1) for n in range(order + 1 - m)]
+
+
+def fit_plane(x: ArrayLike, y: ArrayLike, values: tuple, degree: int) -> np.ndarray:
+    """Fit a pair of optical coordinates in the term order of read_lamsol."""
+    columns = np.stack([x**m * y**n for m, n in _terms(degree)], axis=1)
+    return _fit(columns, np.column_stack(values))
 
 
 def rotate(x, y, angle, *, xp=jnp):
@@ -146,12 +166,7 @@ class SpotPlaces(eqx.Module):
         x, y = lattice(seen.shape[-1], angle_rad, xp=np)
         reference_nm = float(np.exp(np.mean(np.log(nm))))
         u = np.log(nm / reference_nm)
-        powers = [
-            (k, m, n)
-            for k in range(order + 1)
-            for m in range(order + 1)
-            for n in range(order + 1 - m)
-        ]
+        powers = [(k, m, n) for k in range(order + 1) for m, n in _terms(order)]
         # Scaled to one at the ends, or the cubes would swamp the constant.
         size, wide = np.abs(x).max() or 1.0, np.abs(u).max() or 1.0
         columns = np.stack(
@@ -162,12 +177,7 @@ class SpotPlaces(eqx.Module):
             axis=-1,
         )
         good = np.isfinite(seen).all(axis=0)
-        found, _, rank, _ = np.linalg.lstsq(columns[good], seen[:, good].T, rcond=1e-10)
-        if rank < len(powers):
-            raise ValueError(
-                f"{good.sum()} spots at {nm.size} wavelengths leave {len(powers)} "
-                f"coefficients open: take more of them, or a lower order than {order}"
-            )
+        found = _fit(columns[good], seen[:, good].T, 1e-10)
         bend = np.zeros((2, *3 * (order + 1,)))
         for (k, m, n), pair in zip(powers, found, strict=True):
             bend[:, k, m, n] = pair / (wide**k * size ** (m + n))
@@ -235,9 +245,7 @@ def read_lamsol(
     if (order + 1) * (order + 2) != table.shape[1] - 1:
         raise ValueError(f"{table.shape[1]} columns do not make two polynomials")
     j, i = np.indices((n_lenslets, n_lenslets)) - n_lenslets // 2
-    terms = np.stack(
-        [i**m * j**k for m in range(order + 1) for k in range(order + 1 - m)]
-    )
+    terms = np.stack([i**m * j**k for m, k in _terms(order)])
     x, y = (
         np.tensordot(table[:, at], terms, 1) for at in np.s_[1 : count + 1, count + 1 :]
     )

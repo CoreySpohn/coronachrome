@@ -1,131 +1,199 @@
-"""Two separated slits whose diffraction patterns meet on the chip."""
+"""Throughput, signed diffraction, handedness and the camera contract."""
 
 import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from hwoutils.conversions import arcsec_to_lambda_d
 from hwoutils.quadrature import gauss_legendre_rule
+from hwoutils.short_read import ShortRead
 from hwoutils.testing import ulps
 from optixstuff.grids import PixelGrid
+from optixstuff.light import BandRule, FocalField
+from optixstuff.spectral import Band
+from optixstuff.testing_camera import check_camera
 from physicaloptix import SlicerRelay
+from scipy.special import erf
 
-from coronachrome import GratingGeometry, SlicerTrain, slicer_image
+from coronachrome import Chip, SlicerSpectrograph, TraceGeometry
 
-pytestmark = pytest.mark.float64_only(reason="phase-sensitive slit diffraction")
+pytestmark = pytest.mark.float64_only(reason="coherent diffraction at a slit")
+BAND = Band(4800.0, 4900.0)
+GRID = PixelGrid.regular((90, 90), 0.05, "arcsec", center=(0.0, 0.0))
+SIGMA = 0.085
 
 
-@pytest.fixture(scope="module")
-def train():
-    """Parallel slits eight pixels apart."""
-    plane = [[0, 0], [1, 0], [0, 1]]
-    forward = [[0, 7], [100, 0], [0, 100]]
-    inverse = [[0, -0.07], [0.01, 0], [0, 0.01]]
-    g = GratingGeometry(
-        [[-0.1, 0, 0.2, 0.6], [0.1, 0, 0.2, 0.6]],
-        [450.0, 550.0],
+def camera(curve=0.0, sign=1.0, samples=3):
+    """One arcsec square slices at +/-0.5, reimaged at +/-1 in y."""
+    sky = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0]]
+    origin = np.array([44.5 - sign * 0.04 * 4850.0, 44.5])
+    matrix = np.array([[0.0, 1.0], [1.0, 0.0]])
+    scale = sign * 1.0e-6
+    chip = Chip(
+        [
+            np.vstack((-origin * scale, matrix * scale)),
+            np.vstack((origin, matrix / scale)),
+        ],
+        0.05,
+        GRID.shape,
+        BAND,
+    )
+    incident = (
+        np.array(
+            [
+                [[0, s], [1 + s * curve, 0], [0, 1], [curve / 4, 0], [curve / 1000, 0]]
+                for s in (1.0, -1.0)
+            ]
+        )
+        * 2.0e-5
+    )
+    g = TraceGeometry(
+        [[-0.5, 0, 1, 1], [0.5, 0, 1, 1]],
+        BAND,
         [0.0] * 4,
-        [[[0, y], [0.02, 0], [0, 0.06], [0, 0], [0, 0]] for y in [-0.04, 0.04]],
-        [inverse, forward],
-        [plane, plane],
-        [[0, 0]],
-        0.0005,
-        chip_shape=(16, 48),
+        incident,
+        [sky, sky],
+        [[0.0, 0.0], [0.01, 0.0]],
+        4.0e-8,
+        -1,
+        [16.0, 16.0],
+        (chip,),
     )
     zero = np.zeros((2, 2))
-    relay = SlicerRelay(
-        np.ones((2, 2)), zero, zero, (1.0, 1.0), zero, np.zeros((2, 2, 2)), [0.0, 120.0]
+    relay = SlicerRelay([[16.0, 16.0]] * 2, zero, zero, zero[..., None], [0.0, 0.0])
+    return SlicerSpectrograph.from_geometry(
+        g,
+        relay,
+        PixelGrid.regular((96, 96), 0.03, "arcsec"),
+        (92, 92),
+        (60, 60),
+        grating_shape=(200, 144),
+        pitch_arcsec=(0.03, 0.03),
+        deposit=ShortRead(0.29, 64, margin=8),
+        read=ShortRead(0.29, (120, 136), margin=8),
+        box=(33, 41),
+        samples=samples,
+        pupil_m=10.0,
     )
-    sky = PixelGrid.regular((72, 72), 0.04, "arcsec")
-    return SlicerTrain.from_calibration(g, relay, sky, (56, 40), (48, 40))
 
 
-def entrance(train):
-    """Independent plane waves with perpendicular slopes."""
-    x, y = train.cells().coordinates()
-    return jnp.stack([jnp.exp(4j * x), jnp.exp(-1j * y)])
+def gaussian(grid, nm):
+    """A unit Gaussian, centered on the left slice."""
+    x, y = grid.coordinates()
+    data = jnp.exp(-((x + 0.5) ** 2 + y**2) / (4 * SIGMA**2)) / (
+        np.sqrt(2 * np.pi) * SIGMA
+    )
+    return FocalField(data[None] + 0j, [1.0], 0, grid, 9.0)
 
 
-@pytest.mark.medium(reason="compile spectral integration and its transpose")
-def test_lines(train):
-    """Fails if a line is smoothed, points interfere or a bin loses its slope."""
-    nodes = np.linspace(490.0, 510.0, 7)
-    bins = np.array([490.0, 497.15, 500.0, 509.95, 510.0])
-    light = entrance(train)
+@pytest.mark.medium(reason="compile both directions of the shared camera checks")
+def test_camera():
+    """Fails if phase, status, cutoff, registration, or signed weights are lost."""
+    c = camera()
+    check_camera(
+        c,
+        GRID,
+        BAND,
+        detector=GRID,
+        source_arcsec=(-0.5, 0.0),
+        width_arcsec=SIGMA,
+        trace=lambda nm: 0.05 * np.array([44.5 + 0.04 * (nm - 4850.0), 24.5]),
+        step_arcsec=(1.0, 0.0),
+        moved_arcsec=(0.0, 2.0),
+        refused_nm=4901.0,
+    )
+    with pytest.raises(ValueError, match="cycles"):
+        camera(samples=2)
+    with pytest.raises(ValueError, match="beads"):
+        c.band_image(None, BandRule.from_band(BAND, order=1), jnp.ones((1, 1)))
 
-    def render(f):
-        return slicer_image(train, lambda nm: light, nodes, bins, f, box=(11, 9))[0]
 
-    counts = jnp.arange(10.0).reshape(5, 2)
-    image, push = jax.linearize(render, counts)
-    pull = jax.linear_transpose(push, counts)
+@pytest.mark.slow(reason="integrate both camera directions and an independent slit sum")
+def test_curved():
+    """Fails for missing stretch, a reversed dispersion, second flip or unbooked clip.
+
+    Mirror and grating transmit the Gaussian to one part per million.
+    The mixed term changes the magnification with height, the quadratic
+    term bends the slit by under 0.001 pixel. Both are included in the
+    direct diffraction sum. The windows include more than nine sigma.
+    """
+    c = camera(0.1)
+    reverse = camera(0.1, -1.0)
+    bins = np.linspace(4801.7, 4897.8, 7)
+    field = eqx.Partial(gaussian, c.cells())
+
+    def render(model, counts):
+        (image,), book = model.band_image(field, bins, counts, lines=True)
+        return image, book
+
+    counts = jnp.arange(1.0, 8.0)[:, None]
+    image, book = render(c, counts)
+    other, _ = render(reverse, counts)
+    np.testing.assert_allclose(
+        image, other[::-1, ::-1], atol=1.0e-9 * float(image.max()), rtol=0
+    )
+    _, push = jax.linearize(lambda flux: render(c, flux)[0], counts)
     weight = jnp.sin(jnp.arange(image.size).reshape(image.shape))
-    slopes = pull(weight)[0]
+    slopes = jax.linear_transpose(push, counts)(weight)[0]
     np.testing.assert_allclose(
         jnp.vdot(slopes, counts),
         jnp.vdot(weight, image),
         rtol=0,
         atol=ulps(256, float(image.sum())),
     )
-    for i in range(len(bins)):
-        one = push(jnp.zeros_like(counts).at[i, 1].set(1))
-        assert float(one.sum()) > 0
+    for i, nm in enumerate(bins):
+        line = push(jnp.zeros_like(counts).at[i, 0].set(1.0))
+        f = arcsec_to_lambda_d(1, nm, 16)
+        expected = erf(np.sqrt(2) * np.pi * SIGMA * f) * erf(
+            np.sqrt(2) * np.pi * SIGMA * 1.1 * f
+        )
+        np.testing.assert_allclose(line.sum(), expected, atol=1.0e-6, rtol=0)
+        center = np.array(
+            [line.sum(0) @ np.arange(90), line.sum(1) @ np.arange(90)]
+        ) / float(line.sum())
         np.testing.assert_allclose(
-            slopes[i, 1],
-            jnp.vdot(weight, one),
-            rtol=0,
-            atol=ulps(256, float(one.sum())),
+            center, [44.5 + 0.04 * (nm - 4850.0), 24.5], atol=0.001, rtol=0
         )
-    with pytest.raises(ValueError, match="invalid photon"):
-        render(-counts)
+    assert book["clipped"] > 0
+    with pytest.raises(eqx.EquinoxRuntimeError, match="unit power"):
 
+        def wrong(nm):
+            light = field(nm)
+            return eqx.tree_at(lambda f: f.data, light, 2 * light.data)
 
-@pytest.mark.slow(
-    reason="directly sum both complete slits at each pixel quadrature point"
-)
-def test_cross_terms(train):
-    """Fails if overlapping beams add as powers or either pixel area is missing.
+        jax.block_until_ready(c.band_image(wrong, bins[:1], counts[:1], lines=True))
+    with pytest.raises(ValueError, match="invalid counts"):
+        render(c, -counts)
+    np.testing.assert_allclose(book["balance"], 0.0, atol=1.0e-6, rtol=0)
+    q, w = gauss_legendre_rule(-0.5, 0.5, 7)
 
-    Integrate a pixel between the two traces and a core pixel to one
-    part per million of the peak of the patch, including interpolation.
-    """
-    light = entrance(train)[:1]
-    nm = jnp.asarray(500.0)
-    q, w = gauss_legendre_rule(-0.5, 0.5, 9)
+    def direct(c, nm, light):
+        g = c.geometry
+        x, y = jnp.meshgrid(44 + q, 24 + q)
+        p, r, area, _ = g._inverse(g.chips[0], x, y, nm)
+        slit, nodes, (a, b, stretch) = c._prepare(light.data, nm)
+        f = arcsec_to_lambda_d(1, nm, 16.0)
 
-    @eqx.filter_jit
-    def direct(t, wave, data):
-        x = 26 + np.tile(q, len(q))
-        y = jnp.array([[3], [7]]) + np.repeat(q, len(q))
-        p, r, area = t.geometry.inverse(x, y, wave)
-        nodes = t._nodes(wave)
-        centers = t.slits.centers_arcsec
-        fields = t.relay.diffract(
-            t.prepare(data, wave),
-            nodes,
-            centers,
-            p,
-            r,
-            wave,
-            registration=t.geometry.registration(nodes, centers),
-        )[:, 0]
-        total = jnp.einsum("s,sij->ij", t.relay.phase(wave), fields)
-        weight = area * np.outer(w, w).ravel() * t.geometry.pixel_arcsec**2
-        return (abs(total) ** 2 * weight).sum(1), (abs(fields) ** 2 * weight).sum(
-            (0, 2)
-        )
+        def at(u, v):
+            return (
+                slit[:, 0]
+                * nodes[2]
+                * stretch
+                * f**2
+                * jnp.sinc(f * (u - a))
+                * jnp.sinc(f * (v - b))
+            ).sum()
 
-    expected, powers = direct(train, nm, light)
-    actual, _ = slicer_image(
-        train,
-        lambda nm: light,
-        np.linspace(492.0, 508.0, 6),
-        np.array([500.0]),
-        jnp.ones((1, 1)),
-        box=(11, 9),
-    )
-    tol = 1e-6 * float(actual.max())
-    assert abs(expected[1] - powers[1]) > tol
+        wave = jax.vmap(jax.vmap(at))(p, r)
+        return w @ (abs(wave) ** 2 * area) @ w
+
+    at = jnp.asarray(bins[3])
+    exact = eqx.filter_jit(direct)(c, at, field(at))
+    got = push(jnp.zeros_like(counts).at[3, 0].set(1.0))
+    np.testing.assert_allclose(got[24, 44], exact, rtol=1.0e-6)
+    density = c.disperse(field(at), at, GRID)
+    # Native samples and integrated pixels have the same total on this grid.
     np.testing.assert_allclose(
-        actual[jnp.array([3, 7]), 26], expected, atol=tol, rtol=0
+        (density.data * GRID.pixel_area).sum(), got.sum(), rtol=1.0e-6
     )
