@@ -5,8 +5,9 @@ Model images and spectra from a lenslet array or an image slicer in JAX.
 An image slicer cuts the image into strips with narrow mirrors. Each strip goes through its own slit,
 and one grating spreads the light of all slits. {class}`~coronachrome.SlicerSpectrograph` follows the
 light as waves from the image to the detector. Its `disperse` gives one wavelength and its
-`band_image` integrated lines or a continuum. The page on NIRSpec in `instrumentarium` shows how to
-supply the light at the entrance and the calibration.
+`band_image` integrated lines or a continuum. [Fit an image slicer](tutorials/slicer) shows
+how to get the slopes of a fit and how to use a computed response again. The page on NIRSpec in
+`instrumentarium` shows how to supply the light at the entrance and the calibration.
 
 An array of small lenses in the focal plane takes the light of every place in an image, and a prism
 spreads the light of each lens into a short spectrum on the detector. `coronachrome` has
@@ -40,6 +41,7 @@ for the Roman coronagraph (Rizzo et al. 2017), and the extraction that of CHARIS
 :hidden:
 
 tutorials/frame_to_spectrum
+tutorials/slicer
 ```
 
 ```{toctree}
