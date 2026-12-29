@@ -87,7 +87,8 @@ class SpotPlaces(eqx.Module):
         pitch_px: Nominal distance between the spots of two neighboring lenslets.
         reference_nm: Wavelength at which ``u`` is zero.
         bend_px: Departure from a square array of spots, shape (2, K, M, M): x and y of
-            the detector, then the powers of ``u``, ``x`` and ``y``.
+            the detector, then the powers of ``u``, ``x`` and ``y``. K is at least 2,
+            because a spectrum needs a slope in ``u``.
         shift_px: Where the middle of the array lands, (x, y).
         turn_rad: Turn of all spots about the optical axis of the detector.
     """
@@ -119,8 +120,8 @@ class SpotPlaces(eqx.Module):
         Args:
             pitch_px: Distance between the spots of neighboring lenslets.
             dispersion_px: Way of a spot along x as the coefficients of ``u**0``,
-                ``u**1`` and so on. ``(0, 100)`` puts a resolving power of 50 on two
-                pixels.
+                ``u**1`` and so on, at least these two. ``(0, 100)`` puts a resolving
+                power of 50 on two pixels.
             reference_nm: Wavelength at which ``u`` is zero.
             **tonight: ``shift_px`` and ``turn_rad``.
         """

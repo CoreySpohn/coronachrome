@@ -52,7 +52,8 @@ class LensletResponse(eqx.Module):
     """What light on each lenslet adds to the record of a frame, channel by channel.
 
     Make it once with :func:`lenslet_response`. It does not depend on the data, so it
-    serves every frame of an instrument that did not move.
+    serves every frame of an instrument that did not move. If the record of the detector
+    bends, it holds near the charge given as ``held``.
 
     Attributes:
         boxes: Record in a box of pixels per photon/s/m^2/nm in one channel of one

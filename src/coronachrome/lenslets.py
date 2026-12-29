@@ -78,7 +78,7 @@ class LensletSpectrograph(IndependentSpots):
         enable_x64()
         spectrograph = LensletSpectrograph(
             Band(600.0, 720.0),
-            n_lenslets=16,
+            n_lenslets=8,
             pitch_arcsec=0.01,
             angle_rad=math.atan(1 / 2),
             places=SpotPlaces.straight(13.4, (0.0, 100.0), 660.0),
@@ -104,7 +104,8 @@ class LensletSpectrograph(IndependentSpots):
 
     Attributes:
         band: Wavelengths that the spectrograph accepts.
-        n_lenslets: Lenslets along each side.
+        n_lenslets: Lenslets along each side, a Python ``int``. A NumPy integer is
+            refused.
         pitch_arcsec: Side of a lenslet on the sky.
         angle_rad: Angle by which the array is turned in the focal plane, and the spots
             with it. ``arctan(1 / 2)`` puts ``sqrt(5)`` pitches between two spectra on
@@ -115,9 +116,9 @@ class LensletSpectrograph(IndependentSpots):
             the array, shape (n, n). A flat field gives it relative to its mean, and
             then the mean belongs to the gain of the instrument. A lenslet that passes
             nothing may have its spectrum beside the detector or on another one.
-        samples: Samples of the focal plane along the side of a lenslet, at least four
-            per lambda/D at the shortest wavelength. Two allow lenslets of up to half a
-            lambda/D there.
+        samples: Samples of the focal plane along the side of a lenslet, a Python
+            ``int``, at least four per lambda/D at the shortest wavelength. Two allow
+            lenslets of up to half a lambda/D there.
     """
 
     band: Band = eqx.field(static=True)
@@ -217,7 +218,17 @@ class LensletSpectrograph(IndependentSpots):
         )
 
     def largest_gap_nm(self, nm) -> Array:
-        """Return the wavelengths that a spot passes in 0.82 periods of its detail."""
+        """Return the widest step between two wavelength nodes, in nm.
+
+        Over this step the fastest spot of the array moves by 0.82 periods of the
+        finest detail of a spot.
+
+        Args:
+            nm: Wavelengths in nm, of any shape.
+
+        Returns:
+            The step in nm at each wavelength, same shape.
+        """
         x, y = lattice(self.n_lenslets, self.angle_rad)
         # A speed is a polynomial of few terms, and lines between 33 values follow it.
         some = jnp.geomspace(self.band.low_nm, self.band.high_nm, 33)

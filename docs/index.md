@@ -1,9 +1,12 @@
 # coronachrome
 
-Model images and spectra from an image slicer or a lenslet array in JAX.
-Use `SlicerSpectrograph.disperse` for one wavelength or `band_image` for
-integrated lines or a continuum. The G395H example
-in instrumentarium shows how to supply entrance fields and calibration.
+Model images and spectra from a lenslet array or an image slicer in JAX.
+
+An image slicer cuts the image into strips with narrow mirrors. Each strip goes through its own slit,
+and one grating spreads the light of all slits. {class}`~coronachrome.SlicerSpectrograph` follows the
+light as waves from the image to the detector. Its `disperse` gives one wavelength and its
+`band_image` integrated lines or a continuum. The page on NIRSpec in `instrumentarium` shows how to
+supply the light at the entrance and the calibration.
 
 An array of small lenses in the focal plane takes the light of every place in an image, and a prism
 spreads the light of each lens into a short spectrum on the detector. `coronachrome` has
