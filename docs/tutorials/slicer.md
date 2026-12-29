@@ -6,7 +6,11 @@ to each `Chip`. Its relay, for example `physicaloptix.SlicerRelay`, adds
 the fields of the slices coherently. Its `Sampling` sets the diffraction
 grids and the size of the moving boxes on the detector.
 
-Use `camera.disperse` for a density at one wavelength or `camera.band_image`
+For a camera with several chips, select one by its zero-based index for
+a single detector. For example, give an instrument `camera=camera.on(1)`
+to use the second chip. The detector grid must match that chip.
+
+Use `camera.on(1).disperse` for a density at one wavelength or `camera.band_image`
 for integrated frames from a known field. For a fit, describe how the
 parameters change the camera and the field together. `SlicerFit` uses
 this same prescription for images, loss gradients and stored responses.

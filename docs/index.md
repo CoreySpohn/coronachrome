@@ -4,8 +4,8 @@ Model images and spectra from a lenslet array or an image slicer in JAX.
 
 An image slicer cuts the image into strips with narrow mirrors. Each strip goes through its own slit,
 and one grating spreads the light of all slits. {class}`~coronachrome.SlicerSpectrograph` follows the
-light as waves from the image to the detector. Its `disperse` gives one wavelength and its
-`band_image` integrated lines or a continuum. [Fit an image slicer](tutorials/slicer) shows
+light as waves from the image to the detector. For several chips, use `camera.on(0).disperse` for
+one wavelength on the first chip. `band_image` integrates lines or a continuum on all chips. [Fit an image slicer](tutorials/slicer) shows
 how to get the slopes of a fit and how to use a computed response again. The page on NIRSpec in
 `instrumentarium` shows how to supply the light at the entrance and the calibration.
 

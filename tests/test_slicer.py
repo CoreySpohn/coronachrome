@@ -228,6 +228,22 @@ def test_live_field():
     second = draw(c, jnp.asarray(0.5))
     assert first[:45].sum() > second[:45].sum()
     duplicated = eqx.tree_at(lambda m: m.geometry.chips, c, c.geometry.chips * 2)
+    light = gaussian(c.cells(), bins[0])
+    with pytest.raises(ValueError, match="chip"):
+        duplicated.disperse(light, bins[0], GRID)
+    with pytest.raises(ValueError, match="chip"):
+        duplicated.check_detector(GRID)
+    with pytest.raises(ValueError, match="chip"):
+        duplicated.on(-1)
+    other = camera(sign=-1.0)
+    pair = eqx.tree_at(
+        lambda m: m.geometry.chips, c, c.geometry.chips + other.geometry.chips
+    )
+    for i, single in enumerate((c, other)):
+        got = pair.on(i).disperse(light, bins[0], GRID)
+        np.testing.assert_array_equal(
+            got.data, single.disperse(light, bins[0], GRID).data
+        )
     for model, why in [
         (duplicated, "two chips"),
         (

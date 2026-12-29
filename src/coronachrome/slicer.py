@@ -162,11 +162,29 @@ class SlicerSpectrograph(AbstractCamera):
     geometry: TraceGeometry
     relay: Relay
     sampling: Sampling
+    chip_index: int | None = eqx.field(static=True, default=None)
 
     def __check_init__(self):
-        """Check the mirror count and both detector meshes."""
+        """Check the mirror count and the selected chip."""
+        if self.chip_index is not None and not 0 <= self.chip_index < len(
+            self.geometry.chips
+        ):
+            raise ValueError(f"no chip at index {self.chip_index}")
         if len(self.geometry.apertures_m) != len(self.relay.slice_piston_nm):
             raise ValueError("give one mirror per slice")
+
+    def on(self, chip: int) -> "SlicerSpectrograph":
+        """Select a zero-based chip for disperse. band_image still uses all chips."""
+        return replace(self, chip_index=chip)
+
+    @property
+    def _chip(self):
+        chips = self.geometry.chips
+        if self.chip_index is None:
+            if len(chips) != 1:
+                raise ValueError("choose a chip with camera.on(index)")
+            return chips[0]
+        return chips[self.chip_index]
 
     def cells(self) -> PixelGrid:
         """Upright rectified focal samples in arcsec."""
@@ -174,14 +192,14 @@ class SlicerSpectrograph(AbstractCamera):
 
     def check_detector(self, grid: PixelGrid) -> None:
         """Check the calibrated pixel frame. band_image accounts for missing silicon."""
-        for chip in self.geometry.chips:
-            expected = PixelGrid.regular(
-                chip.shape, chip.pixel_arcsec, "arcsec", center=(0.0, 0.0)
+        chip = self._chip
+        expected = PixelGrid.regular(
+            chip.shape, chip.pixel_arcsec, "arcsec", center=(0.0, 0.0)
+        )
+        if grid != expected:
+            raise ValueError(
+                f"expected {chip.shape} at {chip.pixel_arcsec} arcsec/pixel"
             )
-            if grid != expected:
-                raise ValueError(
-                    f"expected {chip.shape} at {chip.pixel_arcsec} arcsec/pixel"
-                )
 
     def sky_to_slicer(self, offset_arcsec: ArrayLike, nm: ArrayLike) -> Array:
         """Rectify a V2,V3 offset from the IFU reference at midband, in arcsec.
@@ -331,11 +349,11 @@ class SlicerSpectrograph(AbstractCamera):
         nm: ArrayLike,
         grid: PixelGrid,
         *,
-        chip_index=0,
         offset_px=(0.0, 0.0),
     ) -> Image:
         """Sample one wavelength directly on an upright detector grid.
 
+        With several chips, select one with ``on`` first.
         The density is per square arcsec. Every path can interfere, so a
         marked entrance conservatively marks the union of the patches.
         For pixel quadrature use (x,y) offset_px in units of grid steps.
@@ -344,7 +362,7 @@ class SlicerSpectrograph(AbstractCamera):
         if not isinstance(field, FocalField):
             raise TypeError("give a FocalField")
         s = self.sampling
-        chip = self.geometry.chips[chip_index]
+        chip = self._chip
         data, nm = self.accept(field, nm, grid, self.geometry.band, s.entrance_cycles)
         wave, _ = self._waves(eqx.tree_at(lambda f: f.data, field, data), nm)
         magnification = chip.pixel_arcsec / grid.step
