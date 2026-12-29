@@ -250,29 +250,43 @@ def test_live_field():
 
 @pytest.mark.slow(reason="compile both derivatives of several overlapping stencils")
 def test_rolling_slopes():
-    """Fails if a shared color loses a row or the wheel moves only the profiles.
+    """Fails if a shared color loses a row or detector motion misses the projection.
 
     Compare the transpose with an independent forward derivative. The
     asymmetric spacing leaves empty rows and pads the last group.
+    A translation changes both polynomials of the camera independently
+    of the grating wheel.
     """
     c = camera(0.1)
     nm = np.r_[np.linspace(4801.0, 4803.0, 13), 4830.0, 4870.0, 4896.0, 4898.0]
     stencil = _stencils(np.linspace(4801.0, 4898.0, 10), nm)
     flux = jnp.arange(1.0, len(nm) + 1.0)[:, None]
-    params = (jnp.asarray(-0.43), c.geometry.wheel_rad, jnp.array([80.0, -80.0]))
+    params = (
+        jnp.asarray(-0.43),
+        c.geometry.wheel_rad,
+        jnp.array([80.0, -80.0]),
+        jnp.asarray(0.0),
+    )
     direction = (
         jnp.asarray(0.01),
         jnp.array([2.0, 1.0, -3.0, 0.5]) * 1e-7,
         jnp.array([-4.0, 1.0]),
+        jnp.asarray(0.125),
     )
     adj = (jnp.sin(jnp.arange(90**2).reshape(90, 90)),)
 
     def build(p):
-        x, wheel, piston = p
+        x, wheel, piston, shift_px = p
+        coeff = c.geometry.chips[0].camera_coefficients
+        coeff = coeff.at[0, 0, 0].add(-1e-6 * shift_px).at[1, 0, 0].add(shift_px)
         model = eqx.tree_at(
-            lambda m: (m.geometry.wheel_rad, m.relay.slice_piston_nm),
+            lambda m: (
+                m.geometry.wheel_rad,
+                m.relay.slice_piston_nm,
+                m.geometry.chips[0].camera_coefficients,
+            ),
             c,
-            (wheel, piston),
+            (wheel, piston, coeff),
         )
         return model, eqx.Partial(gaussian, model.cells(), center=x)
 
@@ -280,8 +294,7 @@ def test_rolling_slopes():
         model, field = build(p)
         return _integrate(model, (0,), field, counts, *stencil)[0][0]
 
-    (dx, dw, dz), wheel, df = _pullback(build, params, (0,), flux, stencil, adj)
-    slopes = (dx, dw + wheel, dz)
+    slopes, df = _pullback(build, params, (0,), flux, stencil, adj)
     change = jnp.cos(flux)
     _, tangent = jax.jvp(render, (params, flux), (direction, change))
     expected = jnp.vdot(adj[0], tangent)

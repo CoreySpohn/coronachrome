@@ -2,7 +2,8 @@
 
 Model images and spectra from an image slicer or a lenslet array in JAX.
 Use `SlicerSpectrograph.disperse` for one wavelength or `band_image` for
-integrated lines or a continuum. The G395H example
+integrated lines or a continuum. [Fit a slicer](tutorials/slicer) with
+`SlicerFit` for gradients and repeated spectra. The G395H example
 in instrumentarium shows how to supply entrance fields and calibration.
 
 An array of small lenses in the focal plane takes the light of every place in an image, and a prism
@@ -37,6 +38,7 @@ for the Roman coronagraph (Rizzo et al. 2017), and the extraction that of CHARIS
 :hidden:
 
 tutorials/frame_to_spectrum
+tutorials/slicer
 ```
 
 ```{toctree}
