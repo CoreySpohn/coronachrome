@@ -1,5 +1,7 @@
 """Throughput, signed diffraction, handedness and the camera contract."""
 
+from dataclasses import replace
+
 import equinox as eqx
 import jax
 import jax.numpy as jnp
@@ -16,7 +18,7 @@ from optixstuff.testing_camera import check_camera
 from physicaloptix import SlicerRelay
 from scipy.special import erf
 
-from coronachrome import Chip, SlicerSpectrograph, TraceGeometry
+from coronachrome import Chip, Sampling, SlicerSpectrograph, TraceGeometry
 
 pytestmark = pytest.mark.float64_only(reason="coherent diffraction at a slit")
 BAND = Band(4800.0, 4900.0)
@@ -24,7 +26,7 @@ GRID = PixelGrid.regular((90, 90), 0.05, "arcsec", center=(0.0, 0.0))
 SIGMA = 0.085
 
 
-def camera(curve=0.0, sign=1.0, samples=3):
+def camera(curve=0.0, sign=1.0, samples=4):
     """One arcsec square slices at +/-0.5, reimaged at +/-1 in y."""
     sky = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0]]
     origin = np.array([44.5 - sign * 0.04 * 4850.0, 44.5])
@@ -37,7 +39,6 @@ def camera(curve=0.0, sign=1.0, samples=3):
         ],
         0.05,
         GRID.shape,
-        BAND,
     )
     incident = (
         np.array(
@@ -62,26 +63,28 @@ def camera(curve=0.0, sign=1.0, samples=3):
     )
     zero = np.zeros((2, 2))
     relay = SlicerRelay([[16.0, 16.0]] * 2, zero, zero, zero[..., None], [0.0, 0.0])
-    return SlicerSpectrograph.from_geometry(
+    return SlicerSpectrograph(
         g,
         relay,
-        PixelGrid.regular((96, 96), 0.03, "arcsec"),
-        (92, 92),
-        (60, 60),
-        grating_shape=(200, 144),
-        pitch_arcsec=(0.03, 0.03),
-        deposit=ShortRead(0.29, 64, margin=8),
-        read=ShortRead(0.29, (120, 136), margin=8),
-        box=(33, 41),
-        samples=samples,
-        pupil_m=10.0,
+        Sampling(
+            PixelGrid.regular((96, 96), 0.03, "arcsec"),
+            (92, 92),
+            (60, 60),
+            grating_shape=(200, 144),
+            pitch_arcsec=(0.03, 0.03),
+            deposit=ShortRead(0.29, 64, margin=8),
+            read=ShortRead(0.29, (120, 136), margin=8),
+            box=(33, 41),
+            samples=samples,
+            work_bytes=21 << 20,
+        ),
     )
 
 
-def gaussian(grid, nm):
+def gaussian(grid, nm, *, center=-0.5):
     """A unit Gaussian, centered on the left slice."""
     x, y = grid.coordinates()
-    data = jnp.exp(-((x + 0.5) ** 2 + y**2) / (4 * SIGMA**2)) / (
+    data = jnp.exp(-((x - center) ** 2 + y**2) / (4 * SIGMA**2)) / (
         np.sqrt(2 * np.pi) * SIGMA
     )
     return FocalField(data[None] + 0j, [1.0], 0, grid, 9.0)
@@ -103,8 +106,8 @@ def test_camera():
         moved_arcsec=(0.0, 2.0),
         refused_nm=4901.0,
     )
-    with pytest.raises(ValueError, match="cycles"):
-        camera(samples=2)
+    with pytest.raises((ValueError, eqx.EquinoxRuntimeError), match="cycles"):
+        camera(samples=2).design()
     with pytest.raises(ValueError, match="beads"):
         c.band_image(None, BandRule.from_band(BAND, order=1), jnp.ones((1, 1)))
 
@@ -129,6 +132,10 @@ def test_curved():
 
     counts = jnp.arange(1.0, 8.0)[:, None]
     image, book = render(c, counts)
+    wide = replace(c, sampling=replace(c.sampling, work_bytes=256 << 20))
+    np.testing.assert_allclose(
+        image, render(wide, counts)[0], atol=ulps(256, 1.0), rtol=0
+    )
     other, _ = render(reverse, counts)
     np.testing.assert_allclose(
         image, other[::-1, ::-1], atol=1.0e-9 * float(image.max()), rtol=0
@@ -155,12 +162,14 @@ def test_curved():
         np.testing.assert_allclose(
             center, [44.5 + 0.04 * (nm - 4850.0), 24.5], atol=0.001, rtol=0
         )
-    assert book["clipped"] > 0
+    assert abs(
+        float(sum(book.values()) - 2 * book["clipped"] + image.sum() - counts.sum())
+    ) < ulps(1024, 28.0)
     with pytest.raises(eqx.EquinoxRuntimeError, match="unit power"):
 
         def wrong(nm):
             light = field(nm)
-            return eqx.tree_at(lambda f: f.data, light, 2 * light.data)
+            return eqx.tree_at(lambda f: f.data, light, 0.97 * light.data)
 
         jax.block_until_ready(c.band_image(wrong, bins[:1], counts[:1], lines=True))
     with pytest.raises(ValueError, match="invalid counts"):
@@ -197,3 +206,42 @@ def test_curved():
     np.testing.assert_allclose(
         (density.data * GRID.pixel_area).sum(), got.sum(), rtol=1.0e-6
     )
+
+
+@pytest.mark.medium(
+    reason="trace a full field twice and exercise the compiled refusal paths"
+)
+def test_live_field():
+    """Fails if a changing source recompiles or a second chip silently takes a slice."""
+    c = camera()
+    bins = np.array([4850.0])
+    plan = c.plan(bins)
+
+    @eqx.filter_jit
+    @eqx.debug.assert_max_traces(max_traces=1)
+    def draw(m, center):
+        field = eqx.Partial(gaussian, m.cells(), center=center)
+        return m.band_image(field, bins, jnp.ones((1, 1)), lines=True, plan=plan)[0][0]
+
+    first = draw(c, jnp.asarray(-0.5))
+    second = draw(c, jnp.asarray(0.5))
+    assert first[:45].sum() > second[:45].sum()
+    duplicated = eqx.tree_at(lambda m: m.geometry.chips, c, c.geometry.chips * 2)
+    for model, why in [
+        (duplicated, "two chips"),
+        (
+            replace(
+                c,
+                sampling=replace(
+                    c.sampling, read=ShortRead(0.1, c.sampling.read.count)
+                ),
+            ),
+            "read cutoff",
+        ),
+    ]:
+        with pytest.raises(eqx.EquinoxRuntimeError, match=why):
+            jax.block_until_ready(
+                model.band_image(
+                    eqx.Partial(gaussian, c.cells()), bins, jnp.ones((1, 1)), lines=True
+                )
+            )

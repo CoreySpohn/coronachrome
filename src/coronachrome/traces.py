@@ -61,17 +61,15 @@ def _check_plane(p):
 
 
 class Chip(eqx.Module):
-    """Bidirectional map between science pixels and tangents, with usable band.
+    """Bidirectional map between science pixels and tangents, on one detector.
 
     camera_coefficients[0] maps zero-based column and row to tangents,
-    [1] goes back. The terms follow read_lamsol. The band includes the
-    margins where the ends of traces are only partly on the chip.
+    [1] goes back. The terms follow read_lamsol.
     """
 
     camera_coefficients: Array = eqx.field(converter=as_float64)
     pixel_arcsec: float = eqx.field(static=True)
     shape: tuple[int, int] = eqx.field(static=True)
-    band: Band = eqx.field(static=True)
 
     def __check_init__(self):
         """Require a complete camera model and positive scale."""
@@ -97,7 +95,7 @@ class TraceGeometry(eqx.Module):
     sky_coefficients: Array = eqx.field(converter=as_float64)
     chromatic_offset_arcsec: Array = eqx.field(converter=as_float64)
     groove_density_per_nm: Array = eqx.field(converter=as_float64)
-    order: int = eqx.field(static=True)
+    diffraction_order: int = eqx.field(static=True)
     grating_width_m: Array = eqx.field(converter=as_float64)
     chips: tuple[Chip, ...]
 
@@ -133,7 +131,7 @@ class TraceGeometry(eqx.Module):
         return jnp.polyval(self.chromatic_offset_arcsec[::-1], t)
 
     def _diffract(self, a, b, nm):
-        return -self.order * self.groove_density_per_nm * nm - a, -b
+        return -self.diffraction_order * self.groove_density_per_nm * nm - a, -b
 
     def slit_to_pixel(
         self, chip: Chip, index: ArrayLike, u: ArrayLike, v: ArrayLike, nm: ArrayLike
@@ -168,12 +166,16 @@ class TraceGeometry(eqx.Module):
         """
         x, y, _, h = self.apertures_m.T
         size = self._sizes()
-        order = jnp.argsort(x)
-        widths = size[order, 0]
+        permutation = jnp.argsort(x)
+        widths = size[permutation, 0]
         across = jnp.cumsum(widths) - (widths.sum() + widths) / 2
-        centers = jnp.stack([across[jnp.argsort(order)], y * size[:, 1] / h], 1)
-        origin, scale = self._frame(size)
-        return centers, size, (self.incident_coefficients[:, 0] - origin) / scale
+        centers = jnp.stack([across[jnp.argsort(permutation)], y * size[:, 1] / h], 1)
+        origin, tangent_per_arcsec = self._frame(size)
+        return (
+            centers,
+            size,
+            (self.incident_coefficients[:, 0] - origin) / tangent_per_arcsec,
+        )
 
     def _sizes(self):
         return jnp.stack(
@@ -190,14 +192,16 @@ class TraceGeometry(eqx.Module):
 
     def _inverse(self, chip, x_px, y_px, nm):
         """Invert the reflection and compensate the camera round trip in pixels."""
-        origin, scale = self._frame(self._sizes())
+        origin, tangent_per_arcsec = self._frame(self._sizes())
         forward, back = chip.camera_coefficients
 
         def position(x, y):
             x0, y0 = _plane(back, *_plane(forward, x, y))
             a, b = _direction(self.wheel_rad, *_plane(forward, 2 * x - x0, 2 * y - y0))
             p, q = _tangents(self.wheel_rad, *self._diffract(a, b, nm))
-            return (p - origin[0]) / scale[0], (q - origin[1]) / scale[1]
+            return (p - origin[0]) / tangent_per_arcsec[0], (
+                q - origin[1]
+            ) / tangent_per_arcsec[1]
 
         return _mapped_area(
             position, *jnp.broadcast_arrays(x_px, y_px), self.grating_width_m
@@ -205,8 +209,8 @@ class TraceGeometry(eqx.Module):
 
     def _offsets(self):
         size = self._sizes()
-        _, scale = self._frame(size)
-        return self.incident_coefficients.at[:, 0].set(0) / scale, size
+        _, tangent_per_arcsec = self._frame(size)
+        return self.incident_coefficients.at[:, 0].set(0) / tangent_per_arcsec, size
 
     def _bounds(self, centers_arcsec: Array, size_arcsec: Array, frequency: Array):
         """Return the transformed bandwidth and bounding box radii in arcsec.
@@ -228,14 +232,13 @@ class TraceGeometry(eqx.Module):
         cross = jnp.stack([(bm + db)[:, 0], (am + da)[:, 1]], 1)
         bad = jnp.any(overlap & ~jnp.eye(len(c), dtype=bool)) | jnp.any(margin <= cross)
         axes = jnp.stack([am + 2 * da, bm + 2 * db], 1)
-        band = refuse_if(
+        return refuse_if(
             bad, axes @ frequency / size, "folded or overlapping curved slits"
         )
-        return band
 
-    def _registration(self, nodes: tuple, centers_arcsec: Array):
+    def _registration(self, exit_rule: tuple, centers_arcsec: Array):
         """Place curved openings at a common grating, conserving field power."""
-        u, v, _ = nodes
+        u, v, _ = exit_rule
         offsets, size = self._offsets()
 
         def place(c, wh, center, x, y):

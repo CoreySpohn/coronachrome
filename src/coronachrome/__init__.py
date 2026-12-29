@@ -9,7 +9,7 @@ from coronachrome.cube import (
 from coronachrome.lenslets import LensletSpectrograph
 from coronachrome.measure import measure_spectrum
 from coronachrome.places import SpotPlaces
-from coronachrome.slicer import Openings, SlicerSpectrograph
+from coronachrome.slicer import Sampling, SlicerSpectrograph
 from coronachrome.spots import MeasuredSpots, RoundSpots
 from coronachrome.traces import Chip, TraceGeometry
 
@@ -18,8 +18,8 @@ __all__ = [
     "LensletResponse",
     "LensletSpectrograph",
     "MeasuredSpots",
-    "Openings",
     "RoundSpots",
+    "Sampling",
     "SlicerSpectrograph",
     "SpectralCube",
     "SpotPlaces",

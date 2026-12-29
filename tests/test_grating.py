@@ -12,7 +12,7 @@ from optixstuff.spectral import Band
 
 from coronachrome import Chip, TraceGeometry
 from coronachrome.cube import _scatter
-from coronachrome.slicer import _stencils, _windows
+from coronachrome.slicer import _finish, _stencils, _windows
 
 
 @pytest.fixture(scope="module")
@@ -26,11 +26,11 @@ def geometry():
         incident_coefficients=[
             [[0.0, 0.0], [0.2, 0.0], [0.0, 0.6], [0.0, 0.0], [0.0, 0.0]]
         ],
-        chips=(Chip([plane, plane], 1.0, (20, 20), Band(400.0, 800.0)),),
+        chips=(Chip([plane, plane], 1.0, (20, 20)),),
         sky_coefficients=[plane, plane],
         chromatic_offset_arcsec=[[1.0, -2.0], [0.1, 0.2]],
         groove_density_per_nm=0.0005,
-        order=-1,
+        diffraction_order=-1,
         grating_width_m=[1.0, 1.0],
     )
 
@@ -39,7 +39,7 @@ def geometry():
 def test_precision():
     """Fails if a float32 process silently narrows the angular calibration."""
     with pytest.raises(PrecisionError):
-        Chip(0.0, 1.0, (20, 20), Band(400.0, 800.0))
+        Chip(0.0, 1.0, (20, 20))
 
 
 @pytest.mark.float64_only(reason="double precision slit inversion")
@@ -111,13 +111,15 @@ def test_overlap():
 
     @eqx.filter_jit
     def frame(shift):
-        first, weights = _windows(
+        first, weights, _ = _windows(
             jnp.array([4.25, 8.0]), jnp.array([5.0, 7.0 + shift]), (5, 5)
         )
         return _scatter(jnp.zeros((12, 12)), first, weights)
 
     for offset in np.linspace(0, 1, 7):
-        _, one = _windows(jnp.array([3.0 + offset]), jnp.array([4.0 - offset]), (5, 5))
+        _, one, _ = _windows(
+            jnp.array([3.0 + offset]), jnp.array([4.0 - offset]), (5, 5)
+        )
         np.testing.assert_allclose(one.sum(), 16.0, atol=ulps(8, 16.0), rtol=0)
     assert frame(jnp.asarray(0.0))[6, 9] > 0
     step = 1e-4
@@ -141,3 +143,24 @@ def test_reciprocal():
     )
     with pytest.raises(ValueError, match="six"):
         _stencils(nodes[:2], bins)
+
+
+@pytest.mark.float64_only(reason="sub-electron gain at a deep minimum")
+def test_signed_patch():
+    """Fails for a lost clip, duplicate pre-window charge, or negative optical loss."""
+    account = jnp.array([1.0, 0.9, 0.8, 0.75, 0.75, 0.72, 0.02])
+
+    def finish(gain, book):
+        return jax.block_until_ready(
+            _finish((jnp.array([0.7 + gain, -gain]),), 1.0, book, 0.001)
+        )
+
+    (image,), budget = finish(1e-9, account)
+    assert image[1] == 0 and budget["clipped"] == 1e-9
+    for gain, book in [
+        (1e-6, account),
+        (0.0, account.at[4].multiply(2)),
+        (0.0, account.at[2].set(0.95)),
+    ]:
+        with pytest.raises(eqx.EquinoxRuntimeError, match="budget"):
+            finish(gain, book)
