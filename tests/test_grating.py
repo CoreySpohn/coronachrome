@@ -11,7 +11,14 @@ from jax.test_util import check_grads
 from optixstuff.grids import PixelGrid
 from physicaloptix import SlicerRelay
 
-from coronachrome import GratingGeometry, SlicerTrain, slicer_image, slicer_response
+from coronachrome import (
+    GratingGeometry,
+    PixelResponse,
+    SlicerTrain,
+    slicer_image,
+    slicer_response,
+)
+from coronachrome.response import _windows
 
 
 @pytest.fixture(scope="module")
@@ -120,6 +127,29 @@ def test_wheel(geometry):
 
 
 @pytest.mark.float64_only(reason="integrated coherent response")
+def test_overlap():
+    """Fails if the nearer row hides an offset patch or its boundary jumps.
+
+    Row six belongs to both windows. Column nine belongs only to the
+    second. Moving a window across half a pixel must leave at most the
+    quadratic tail of its cosine taper at the vanishing edge.
+    """
+
+    def frame(shift):
+        first, _, _, weights = _windows(
+            jnp.array([4.25, 8.0]), jnp.array([5.0, 7.0 + shift]), (5, 5)
+        )
+        return PixelResponse(weights[None], first[None]).add(
+            jnp.zeros((12, 12)), jnp.ones((1, 2))
+        )
+
+    np.testing.assert_array_equal(frame(0.0)[6, 3:10], np.ones(7))
+    step = 1e-4
+    assert 0 < frame(-0.5 + step)[6, 9] <= (np.pi * step) ** 2
+    assert frame(-0.5 - step)[6, 9] == 0
+
+
+@pytest.mark.float64_only(reason="integrated coherent response")
 @pytest.mark.medium(reason="a small spectrum through the full grating")
 def test_sliced_spectrum(geometry):
     """Fails if light wraps over an edge, bad pixels leak or colors interfere.
@@ -162,6 +192,12 @@ def test_sliced_spectrum(geometry):
         result[1, 4:7], 3 * response.boxes[0, 0, 2], rtol=0, atol=ulps(128, 1.0)
     )
     assert np.all(np.asarray(result[-1]) == 0)
+    with pytest.raises(ValueError, match="floating point"):
+        response.add(jnp.zeros((2, 7), jnp.int32), flux[:1])
+    with pytest.raises(ValueError, match="invalid photon"):
+        slicer_image(t, lambda w: data, nm, -flux, bad)
+    with pytest.raises(ValueError, match="nonfinite entrance"):
+        t.prepare(data * jnp.nan, nm[0])
     check_grads(
         lambda f: response.add(jnp.zeros((2, 7)), f),
         (flux[:1],),

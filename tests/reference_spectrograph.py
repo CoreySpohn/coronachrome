@@ -72,6 +72,18 @@ class LinearGratingGeometry(eqx.Module):
         u = a * (x_px - self.shear * y_px - shift - self.wheel_px)
         return u, b * y_px, abs(a / b)
 
+    def drift_per_nm(self, nm):
+        """A linear prism moves at a constant angular speed."""
+        return abs(self.across_arcsec_per_px / self.wavelength_nm_per_px)
+
+    def bounds(self, centers_arcsec, size_arcsec, frequency):
+        """Translation leaves the bandwidth and size unchanged."""
+        return frequency, size_arcsec / 2
+
+    def registration(self, nodes, centers_arcsec):
+        """The rectangular plane already has the grating coordinates."""
+        return None
+
     def wavelength(self, x_px, y_px, u_arcsec):
         """Resolve wavelength in nm given the otherwise degenerate across angle."""
         origin, _ = self.forward(
@@ -218,6 +230,13 @@ class ReferenceTrain(SlicerTrain):
 
     geometry: GratingGeometry | LinearGratingGeometry
 
+    def _coordinates(self, nm, grid):
+        """The affine test camera uses separable diffraction on rectangular grids."""
+        x, y, area = super()._coordinates(nm, grid)
+        if isinstance(self.geometry, LinearGratingGeometry):
+            return x if self.geometry.shear else x[:1], y[:, 0], area
+        return x, y, area
+
     def _extent_px(self, band):
         """Bound the affine image over the band for the detector size check."""
         g = self.geometry
@@ -239,14 +258,17 @@ class ReferenceTrain(SlicerTrain):
         """
         f, cells = self.slicer.facets, self.cells()
         a, b = cells.regular_axes()
-        x, y, _ = self._coordinates(nm, grid)
+        x, y, _ = super()._coordinates(nm, grid)
         radius = f.size_arcsec / 2
         if f.angle_rad is not None:
             c, s = rotate(1, 0, f.angle_rad[:, None])
             radius = abs(c) * radius + abs(s) * radius[:, ::-1]
         radius += 40 * cells.step
         frequency = jnp.asarray(self.relay.grating_m) * arcsec2rad / (nm * nm2m)
-        reach = self._bounds(frequency)[1] + 40 / frequency
+        _, radius_slit = self.geometry.bounds(
+            self.slits.centers_arcsec, self.slits.size_arcsec, frequency
+        )
+        reach = radius_slit + 40 / frequency
 
         def mark(i, words):
             cx, cy = f.centers_arcsec[i]

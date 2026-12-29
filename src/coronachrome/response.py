@@ -16,6 +16,24 @@ from coronachrome.grating import GratingGeometry
 from coronachrome.slicer import SlicerTrain
 
 
+def _windows(row, col, box):
+    """Give the union a continuous transmission and each pixel a single owner."""
+    rays = jnp.stack((row, col), 1)
+    rays = refuse_if(~jnp.isfinite(rays), rays, "invalid central ray")
+    first = jnp.ceil(rays - jnp.asarray(box) / 2).astype(jnp.int32)
+
+    def edge(start, centers, width):
+        pixels = start + jnp.arange(width, dtype=jnp.int32)
+        distance = width / 2 - abs(pixels[..., None] - centers)
+        return pixels, jnp.sin(jnp.pi * jnp.clip(distance, 0, 0.5)) ** 2
+
+    rows, y = edge(first[:, :1], row, box[0])
+    cols, x = edge(first[:, 1:], col, box[1])
+    cover = y[:, :, None] * x[:, None]
+    owner = jnp.argmax(cover, -1) == jnp.arange(len(row))[:, None, None]
+    return first, rows, cols, jnp.where(owner, 1 - jnp.prod(1 - cover, -1), 0)
+
+
 def slicer_response(
     train: SlicerTrain,
     prepared: Array,
@@ -28,9 +46,10 @@ def slicer_response(
 
     Give train.prepare(fields, wavelength_nm) for independent entrance
     fields (points, rows, columns). The same openings serve both chips.
-    Each box contains the interference of *all* beams. Assign rows to
-    the nearest trace at this color, then limit the columns to the box.
-    Flux outside these patches is discarded, including diffracted wings.
+    Each box contains the interference of *all* beams. Count their
+    union once. Taper the outer half pixel on each side with a cosine
+    so a moving trace does not abruptly drop light. A box of one pixel
+    across has no flat interior. Outside the union all wings are lost.
     Increase the window and the pixel Gauss order to check convergence.
 
     The projected pitch and extent accommodate a 16.6 by 7.9 m grating
@@ -43,8 +62,10 @@ def slicer_response(
     require_float64("sliced response", train, prepared)
     if not isinstance(g, GratingGeometry):
         raise TypeError("use a calibrated grating geometry")
-    if min(*box, order) < 1:
+    if len(box) != 2 or any(type(k) is not int or k < 1 for k in (*box, order)):
         raise ValueError("give positive pixel counts and integration order")
+    if jnp.ndim(wavelength_nm) or prepared.ndim != 4 or not prepared.size:
+        raise ValueError("give a single wavelength and weighted fields on the slits")
     nm = refuse_if(
         ~((wavelength_nm >= g.band_nm[0]) & (wavelength_nm <= g.band_nm[1])),
         jnp.asarray(wavelength_nm),
@@ -58,16 +79,11 @@ def slicer_response(
     dx, dy = 0.02, 0.04
     stencil = ShortRead(0.29, (112, 40), margin=8)
     read = ShortRead(0.29, (192, 144), margin=8)
-    h, w = box
     offset, weight = gauss_legendre_rule(-0.5, 0.5, order)
     weights = jnp.asarray(np.outer(weight, weight).ravel())
     idx = jnp.arange(len(center), dtype=jnp.int32)
     col, row = jax.vmap(lambda i: g.detector(i, 0.0, 0.0, nm))(idx)
-    first = jnp.rint(jnp.stack((row, col), 1)).astype(jnp.int32) - jnp.array(
-        [h // 2, w // 2], jnp.int32
-    )
-    rows = first[:, :1] + jnp.arange(h, dtype=jnp.int32)
-    owner = jnp.argmin(abs(rows[:, :, None] - row), axis=2)
+    first, rows, cols, window = _windows(row, col, box)
     start = jnp.rint(center[:, ::-1] / jnp.array([dy, dx])).astype(jnp.int32)
     room = jnp.array(shape, jnp.int32) - jnp.array(read.count, jnp.int32)
     start = jnp.clip(start + room // 2, 0, room)
@@ -80,10 +96,10 @@ def slicer_response(
         def patch(i):
             y0, x0 = start[i]
             table = jax.lax.dynamic_slice(wave, (y0, x0), read.count)
-            x = first[i, 1] + jnp.arange(w, dtype=jnp.int32)
-            y = rows[i]
-            good = (owner[i] == i) & (y >= 0) & (y < g.chip_shape[0])
+            x, y = cols[i], rows[i]
+            good = (y >= 0) & (y < g.chip_shape[0])
             valid = good[:, None] & ((x >= 0) & (x < g.chip_shape[1]))
+            valid &= window[i] > 0
             # Do not evaluate the camera beyond its calibrated domain.
             a = jnp.where(valid, x, 0)[..., None] + np.tile(offset, order)
             b = jnp.where(valid, y[:, None], 0)[..., None] + np.repeat(offset, order)
@@ -92,7 +108,7 @@ def slicer_response(
             v = q / dy + (shape[0] // 2 - y0)
             intensity = abs(read.at(read.filtered(table), u, v)) ** 2
             counts = (intensity * area * weights).sum(-1) * g.pixel_arcsec**2
-            return jnp.where(valid, counts, 0.0), jnp.any(
+            return jnp.where(valid, counts * window[i], 0.0), jnp.any(
                 valid[..., None] & ~read.holds(u, v)
             )
 
@@ -129,6 +145,9 @@ def slicer_image(
         raise ValueError("give a boolean bad pixel mask for this chip")
     if photons.ndim != 2 or wavelengths_nm.shape != (len(photons),) or not photons.size:
         raise ValueError("give one photon count per wavelength and point")
+    photons = refuse_if(
+        ~jnp.isfinite(photons) | (photons < 0), photons, "invalid photon counts"
+    )
 
     def add(image, sample):
         nm, counts = sample

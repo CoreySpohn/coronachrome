@@ -72,3 +72,31 @@ from `coronachrome`. Use `t.add(image, jnp.broadcast_to(counts[:, None],
 t.boxes.shape[:2]))` with a vector of counts at that color. Mask last.
 Each 51 by 21 patch includes every interfering beam. Wings beyond the
 windows are lost. Compare `box=(51, 31)` before trusting faint structure.
+
+## Window and wavelength checks
+
+The window follows the chief ray. The outer half pixel on each edge has
+a cosine taper in power. For a distance d in pixels inside the edge the
+one-dimensional weight is sin(pi d) squared up to d = 0.5, then one.
+Overlapping windows transmit one minus the product of their missing
+fractions. One patch owns that answer. Always scatter the complete
+table before comparing individual pixels or differentiating a fit.
+A change of ownership can move an entry between patches. A one-pixel
+box can vanish at a half-integer center. Widen both axes to test tails.
+The window is a numerical approximation and never a throughput correction.
+
+The entrance coordinates are rectified angles. For a moving star, shift
+the field in those angles. Do not also translate the detector patches.
+One coherent source needs one entrance array. Splitting its wave into
+independent rows removes interference, while adding a companion field
+to the stellar field introduces it. All fluxes supplied to slicer_image
+must be finite, nonnegative counts. PixelResponse.add needs a floating
+point frame and accepts signed weights for linear combinations.
+
+The dispersion spacing estimates a starting quadrature for smooth
+spectra. It cannot detect narrow lines or rapid wavelength dependence
+of the incident field. Use the supplied line positions for discrete
+emission. Refine finite bins until both the wings and the core converge.
+Rebuild weighted fields if either the input or the pupil mirrors change.
+With fixed entrance fields and apertures, changing only the wheel or
+pistons leaves train.prepare valid. Recompute the integrated table.

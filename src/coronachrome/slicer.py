@@ -121,6 +121,9 @@ class ImageSlicer(eqx.Module):
         accuracy. Outside the grid samples are zero.
         """
         f, grid = self.facets, self.grid
+        if data.ndim != 3 or data.shape[1:] != grid.shape or not data.size:
+            raise ValueError("give one entrance grid per source")
+        data = refuse_if(~jnp.isfinite(data), data, "nonfinite entrance field")
         projection = 1
         if f.angle_rad is not None:
             projection = abs(jnp.cos(f.angle_rad)) + abs(jnp.sin(f.angle_rad))
@@ -207,26 +210,20 @@ class SlicerTrain(eqx.Module):
         """Half a cycle of combined dispersion and differential optical path."""
         g, r = self.geometry, self.relay
         cycles = r.grating_m[0] * arcsec2rad / (jnp.asarray(nm) * nm2m)
-        if isinstance(g, GratingGeometry):
-            rate = cycles * g.drift_per_nm(nm)
-        else:
-            rate = cycles * abs(g.across_arcsec_per_px / g.wavelength_nm_per_px)
+        rate = cycles * g.drift_per_nm(nm)
         return 0.5 / (
             rate + r.delay_span_nm(self.slits.size_arcsec) / jnp.asarray(nm) ** 2
         )
-
-    def _bounds(self, frequency):
-        if isinstance(self.geometry, GratingGeometry):
-            return self.geometry.bounds(
-                self.slits.centers_arcsec, self.slits.size_arcsec, frequency
-            )
-        return frequency, self.slits.size_arcsec / 2
 
     def _nodes(self, nm):
         r = self.relay
         width = r.stop_m + 2 * abs(r.stop_center_m + r.walk_m)
         scale = arcsec2rad / (nm * nm2m)
-        band, _ = self._bounds(jnp.asarray(r.grating_m) * scale)
+        band, _ = self.geometry.bounds(
+            self.slits.centers_arcsec,
+            self.slits.size_arcsec,
+            jnp.asarray(r.grating_m) * scale,
+        )
         return self.slits.nodes(jnp.maximum(width * scale, band))
 
     def prepare(self, data, nm):
@@ -252,20 +249,14 @@ class SlicerTrain(eqx.Module):
         g, r = self.geometry, self.relay
         x, y, area = self._coordinates(nm, grid)
         nodes = self._nodes(nm)
-        registration = None
-        if isinstance(g, GratingGeometry):
-            registration = g.registration(nodes, self.slits.centers_arcsec)
-        else:
-            if not g.shear:
-                x = x[:1]
-            y = y[:, 0]
+        center = self.slits.centers_arcsec
         waves = r.diffract(
             prepared,
             nodes,
-            self.slits.centers_arcsec,
+            center,
             x,
             y,
             nm,
-            registration=registration,
+            registration=g.registration(nodes, center),
         )
         return waves * jnp.sqrt(area)

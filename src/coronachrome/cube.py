@@ -62,8 +62,14 @@ class PixelResponse(eqx.Module):
 
     def add(self, image: Array, flux: Array) -> Array:
         """Add the light of each input and region (L, C) to a 2D frame."""
-        if image.ndim != 2 or flux.shape != self.boxes.shape[:2]:
-            raise ValueError("give one frame and one flux per response box")
+        if (
+            image.ndim != 2
+            or not jnp.issubdtype(image.dtype, jnp.floating)
+            or flux.shape != self.boxes.shape[:2]
+        ):
+            raise ValueError(
+                "give a floating point frame and one flux per response box"
+            )
         rows, columns = self._pixels(self.first)
         return image.at[rows[..., :, None], columns[..., None, :]].add(
             flux[..., None, None] * self.boxes,
