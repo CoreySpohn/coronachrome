@@ -21,12 +21,12 @@ takes, and measures the spectra that are in them, with their errors.
 - **The spectrum of one source.** `measure_spectrum` fits it to the frames themselves, with the
   drift, the star image, the dust and the sky in its errors.
 
-Everything compiles and has derivatives.
+The lenslet response can be compiled and differentiated.
 
 ## Installation
 
 ```bash
-pip install coronachrome
+pip install coronachrome chargedup  # the quick example uses a detector
 ```
 
 ## Quick example

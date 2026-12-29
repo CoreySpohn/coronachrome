@@ -120,6 +120,11 @@ The software of CHARIS and CRISPY keeps most of this. For CRISPY the parts are:
 
 % Not run: it reads the files of an instrument.
 ```python notest
+from astropy.io import fits
+from coronachrome import MeasuredSpots
+from coronachrome.places import read_lamsol
+
+# Supply waves, the wavelengths in nm of the spot files, and the measured angle in radians.
 nm, x_px, y_px = read_lamsol("lamsol.dat", n_lenslets=108, axis_px=(527.5, 515.5))
 beside = (abs(x_px) > 520) | (abs(y_px) > 508)  # lenslets that the detector never saw
 places = SpotPlaces.from_centroids(

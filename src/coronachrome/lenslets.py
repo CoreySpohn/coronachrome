@@ -69,7 +69,14 @@ class LensletSpectrograph(IndependentSpots):
     A design with round spots and straight spectra, two pixels to a resolving power of
     50 and to the width of a spot::
 
-        LensletSpectrograph(
+        import math
+
+        from hwoutils.precision import enable_x64
+        from optixstuff.spectral import Band
+        from coronachrome import LensletSpectrograph, RoundSpots, SpotPlaces
+
+        enable_x64()
+        spectrograph = LensletSpectrograph(
             Band(600.0, 720.0),
             n_lenslets=16,
             pitch_arcsec=0.01,
@@ -86,7 +93,9 @@ class LensletSpectrograph(IndependentSpots):
     the spots is a pitch on the sky. So the detector gets its pixels from here, and
     :meth:`check_detector` refuses others::
 
-        Hardware(pixel_scale_arcsec=spectrograph.pixel_arcsec, ...)
+        from chargedup import DetectorHardware
+
+        DetectorHardware(pixel_scale_arcsec=spectrograph.pixel_arcsec, shape=(180, 200))
 
     A spot with a width of two pixels at half its height needs ``oversample=2`` in the
     detector, and then a pixel is right to 1e-8 of the peak.
