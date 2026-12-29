@@ -62,6 +62,10 @@ class Sampling(eqx.Module):
 
     The grating pitch is (x,y) in sky-equivalent arcsec of beam direction.
     The work allowance covers rolling tables and simultaneous transforms.
+    spectral_tolerance bounds the error of interpolating a unit sinusoid
+    between optical colors. power_tolerance is the largest unexplained
+    fraction of the incident electrons. The number of colors falls as the
+    sixth root of the first, so 64 times the tolerance halves the work.
     """
 
     grid: PixelGrid = eqx.field(static=True)
@@ -74,7 +78,8 @@ class Sampling(eqx.Module):
     box: tuple[int, int] = eqx.field(static=True)
     samples: int = eqx.field(static=True)
     work_bytes: int = eqx.field(static=True, default=640 << 20)
-    tolerance: float = eqx.field(static=True, default=0.001)
+    spectral_tolerance: float = eqx.field(static=True, default=0.001)
+    power_tolerance: float = eqx.field(static=True, default=0.001)
     entrance_cycles: float = eqx.field(static=True, default=0.2)
     field_cycles: float = eqx.field(static=True, default=0.29)
     intensity_cycles: float = eqx.field(static=True, default=0.34)
@@ -87,7 +92,7 @@ class Sampling(eqx.Module):
     @property
     def cycles(self):
         """Six-point Lagrange remainder for a sinusoid, including the ends."""
-        return (720 * self.tolerance / 17) ** (1 / 6) / (2 * np.pi)
+        return (720 * self.spectral_tolerance / 17) ** (1 / 6) / (2 * np.pi)
 
     @property
     def workspace(self):
@@ -107,9 +112,10 @@ class Sampling(eqx.Module):
             self.pixel_nodes,
             self.map_nodes,
         )
-        if not 0 < self.tolerance < 1 or min(sizes) <= 0:
+        tolerances = self.spectral_tolerance, self.power_tolerance
+        if not all(0 < t < 1 for t in tolerances) or min(sizes) <= 0:
             raise ValueError(
-                "give positive sampling and fractional tolerance below one"
+                "give positive sampling and fractional tolerances below one"
             )
 
     def pixel(self):
@@ -471,7 +477,7 @@ class SlicerSpectrograph(AbstractCamera):
             for i, part in zip(which, parts, strict=True):
                 images[i] += part
             sums += book
-        return _finish(tuple(images), counts.sum(), sums, self.sampling.tolerance)
+        return _finish(tuple(images), counts.sum(), sums, self.sampling.power_tolerance)
 
 
 @eqx.filter_jit
