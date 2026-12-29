@@ -10,8 +10,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from hwoutils.conversions import arcsec_to_lambda_d
-from hwoutils.leaves import refuse_if
+from hwoutils.leaves import as_bulk_leaf, refuse_if
 from hwoutils.numerics import eps
+from hwoutils.precision import like
 from hwoutils.quadrature import gauss_legendre_rule
 from hwoutils.short_read import ShortRead
 from hwoutils.status import PIXEL_UNKNOWN
@@ -449,6 +450,24 @@ class SlicerSpectrograph(AbstractCamera):
         function and shapes. A new lambda at each step forces compilation.
         For traced geometry pass a fixed plan from plan() before fitting.
         """
+        bins, counts, plan = self._spectrum(rule, counts, lines, pupil_delay_nm, plan)
+        plans = _plans(self, bins, plan, pupil_delay_nm)
+        frames, sums = self._signed(field_at, counts, plans)
+        return _finish(frames, counts.sum(), sums, self.sampling.power_tolerance)
+
+    def _signed(self, field_at, counts, plans):
+        """Accumulate all regions before differentiating the final clip."""
+        images = [jnp.zeros(c.shape) for c in self.geometry.chips]
+        sums = jnp.zeros(7)
+        for which, ix, stencil in plans:
+            parts, book = _integrate(self, which, field_at, counts[ix], *stencil)
+            for i, part in zip(which, parts, strict=True):
+                images[i] += part
+            sums += book
+        return tuple(images), sums
+
+    def _spectrum(self, rule, counts, lines, pupil_delay_nm, plan):
+        """Validate spectral support before propagation or reuse."""
         if not lines:
             if not isinstance(rule, BandRule):
                 raise TypeError("use camera.rule for a continuum or lines=True")
@@ -469,15 +488,7 @@ class SlicerSpectrograph(AbstractCamera):
         )
         if plan is None:
             plan = self.plan(bins, pupil_delay_nm)
-        chips = self.geometry.chips
-        images = [jnp.zeros(c.shape) for c in chips]
-        sums = jnp.zeros(7)
-        for which, ix, stencil in _plans(self, bins, plan, pupil_delay_nm):
-            parts, book = _integrate(self, which, field_at, counts[ix], *stencil)
-            for i, part in zip(which, parts, strict=True):
-                images[i] += part
-            sums += book
-        return _finish(tuple(images), counts.sum(), sums, self.sampling.power_tolerance)
+        return bins, counts, plan
 
 
 @eqx.filter_jit
@@ -639,8 +650,12 @@ def _profiles(camera, chip, wave, nm):
     batch = s.batch(len(wave), s.workspace)
 
     def point(w):
-        field = camera._read(w, p, q, batch)
-        return pixel.filtered(abs(up @ (field * jnp.sqrt(area)) @ across.T) ** 2)
+        # All three interpolations have real kernels. Apply them once
+        # to each quadrature instead of multiplying by complex zeros.
+        parts = jnp.stack((w.real, w.imag))
+        field = jax.vmap(lambda a: camera._read(a, p, q, batch))(parts)
+        refined = up @ (field * jnp.sqrt(area)) @ across.T
+        return pixel.filtered(jnp.sum(refined**2, axis=0))
 
     return jax.lax.map(point, wave, batch_size=batch).swapaxes(0, 1)
 
@@ -664,25 +679,49 @@ def _project(g, chip, profiles, weights, nm, counts, s):
     first, window, owner = jax.vmap(lambda a, b: _windows(a, b, box))(y, x)
     delta = first - jnp.stack((y, x), -1)
 
-    def patch(args):
-        stack, shift = args
-        fine = jnp.einsum("bn,nshw->bshw", weights, stack)
-        up, across = (
-            jax.vmap(
-                lambda d, axis=axis, length=length: _integral(read, axis, d, length, s)
-            )(shift[:, axis])
-            for axis, length in enumerate(box)
-        )
-        patches = up[:, None] @ (fine @ across[:, None].swapaxes(-1, -2))
-        return jnp.einsum("bs,bshw->bhw", counts, patches)
+    size = len(nm) if len(nm) <= 10 else 8
 
-    memory = 24 * prod(read.count) * len(nm) * counts.shape[1]
-    signed = jax.lax.map(
-        patch,
-        (profiles, delta.swapaxes(0, 1)),
-        batch_size=s.batch(len(profiles), memory),
-    )
-    return first, signed.swapaxes(0, 1) * owner, window
+    def group(index):
+        def patch(args):
+            stack, shift = args
+            # All sources share the same pixel integrals. Only a reusable
+            # response needs a separate projection per source.
+            if counts is None:
+                fine = jnp.einsum("bn,nshw->bshw", weights[index], stack)
+            else:
+                factors = weights[index, :, None] * counts[index, None, :]
+                fine = jnp.einsum("bns,nshw->bhw", factors, stack)[:, None]
+            up, across = (
+                jax.vmap(
+                    lambda d, axis=axis, length=length: _integral(
+                        read, axis, d, length, s
+                    )
+                )(shift[:, axis])
+                for axis, length in enumerate(box)
+            )
+            return up[:, None] @ (fine @ across[:, None].swapaxes(-1, -2))
+
+        memory = 24 * prod(read.count) * size * profiles.shape[2]
+        return jax.lax.map(
+            patch,
+            (profiles, delta[index].swapaxes(0, 1)),
+            batch_size=s.batch(len(profiles), memory),
+        ).swapaxes(0, 1)
+
+    # End stencils can contain several times the usual number of bins.
+    # Skip full groups of padding, never a bin with a free zero count.
+    if size == len(nm):
+        signed = group(slice(None))
+    else:
+        groups = jnp.arange(ceil(len(nm) / size) * size).reshape(-1, size)
+        sources = profiles.shape[2] if counts is None else 1
+        empty = jnp.zeros((size, len(profiles), sources, *box))
+
+        def active(ix):
+            return jax.lax.cond(jnp.any(weights[ix]), group, lambda _: empty, ix)
+
+        signed = jax.lax.map(active, groups).reshape(-1, *empty.shape[1:])[: len(nm)]
+    return first, signed * owner[:, :, None], window
 
 
 def _stencils(nodes, bins):
@@ -727,12 +766,18 @@ def _sample(camera, which, field_at, sources, nm):
     return tables, jnp.column_stack((power, book))
 
 
-def _row(camera, which, state, stack, nm, flux, basis):
+def _row(camera, which, state, stack, nm, flux, basis, save=None):
     """Assign a slice once, including a slice that falls into the gap."""
     g, s = camera.geometry, camera.sampling
     frames, totals = state
     tables, powers = stack
-    totals = totals.at[:4].add(jnp.einsum("bn,nsj,bs->j", basis, powers, flux))
+    book = jnp.einsum("bn,nsj->bsj", basis, powers)
+    if save is None:
+        totals = totals.at[:4].add(jnp.einsum("bsj,bs->j", book, flux))
+    else:
+        # Skip padded entries even if they repeat a valid bin.
+        at = jnp.where(jnp.any(basis != 0, axis=1), save, len(totals))
+        totals = totals.at[at, :, :4].set(book, mode="drop")
     hits = _hits(g, s.box, nm)
     active = hits[jnp.array(which)]
     bad = (hits.sum(0) > 1) | (hits.sum(0) != active.sum(0))
@@ -742,23 +787,41 @@ def _row(camera, which, state, stack, nm, flux, basis):
         first, raw, window = _project(
             g, g.chips[index], table.swapaxes(0, 1), basis, nm, flux, s
         )
-        patch = raw * (owner == i)[..., None, None]
-        light = patch * window
-        updated.append(_scatter(frame, first, light))
-        h, w = frame.shape
+        patch = raw * (owner == i)[..., None, None, None]
+        light = patch * window[:, :, None]
+        h, w = g.chips[index].shape
         y, x = _pixels(first, s.box)
         inside = ((y >= 0) & (y < h))[..., None] & ((x >= 0) & (x < w))[..., None, :]
         # Overlapping boxes read the same coherent wave. Count their
         # common pixels once, before applying the union's taper.
-        pre = patch.sum()
-        totals = totals.at[4:].add(
-            jnp.stack([pre, light.sum(), jnp.where(inside, 0, light).sum()])
-        )
+        if save is None:
+            updated.append(_scatter(frame, first, light[:, :, 0]))
+            totals = totals.at[4:].add(
+                jnp.stack(
+                    [
+                        patch.sum(),
+                        light.sum(),
+                        jnp.where(inside, 0, light[:, :, 0]).sum(),
+                    ]
+                )
+            )
+        else:
+            starts, values = frame
+            updated.append(
+                (
+                    starts.at[at].set(first, mode="drop"),
+                    values.at[at].set(light, mode="drop"),
+                )
+            )
+            area = patch.sum((1, 3, 4))
+            totals = totals.at[at, :, 4].add(area, mode="drop")
     return tuple(updated), totals
 
 
 @eqx.filter_jit
-def _integrate(camera, which, field_at, counts, knots, bins, indices, weights):
+def _integrate(
+    camera, which, field_at, counts, knots, bins, indices, weights, *, store=False
+):
     """Each row adds one new sample to the five retained from the last row."""
     s = camera.sampling
     sources = counts.shape[1]
@@ -787,11 +850,34 @@ def _integrate(camera, which, field_at, counts, knots, bins, indices, weights):
         return _sample(local, which, field_at, sources, nm)
 
     state = (frames, jnp.zeros(7))
+    if store:
+        n, slices = len(counts), shape[0]
+        frames = tuple(
+            (
+                jnp.zeros((n, slices, 2), jnp.int32),
+                jnp.zeros((n, slices, sources, *s.box)),
+            )
+            for _ in which
+        )
+        state = (frames, jnp.zeros((n, sources, 5)))
+
+    def project(state, stack, row):
+        ix = indices[row]
+        flux = None if store else counts[ix]
+        return _row(
+            camera,
+            which,
+            state,
+            stack,
+            bins[row],
+            flux,
+            weights[row],
+            ix if store else None,
+        )
+
     if rows == 1:
         stack = jax.lax.map(jax.checkpoint(sample), colors, batch_size=batch)
-        return _row(
-            camera, which, state, stack, bins[0], counts[indices[0]], weights[0]
-        )
+        return project(state, stack, 0)
 
     def advance(carry, part):
         state, history = carry
@@ -806,10 +892,7 @@ def _integrate(camera, which, field_at, counts, knots, bins, indices, weights):
                 current = jax.tree.map(
                     lambda a: jax.lax.dynamic_slice_in_dim(a, i, width), stack
                 )
-                flux = counts[indices[row]]
-                return _row(
-                    camera, which, state, current, bins[row], flux, weights[row]
-                )
+                return project(state, current, row)
 
             return jax.lax.cond(
                 (row >= 0) & (row < rows), integrate, lambda x: x, state
@@ -822,3 +905,113 @@ def _integrate(camera, which, field_at, counts, knots, bins, indices, weights):
     step = jax.checkpoint(advance, prevent_cse=False)
     (result, _), _ = jax.lax.scan(step, (state, history), parts)
     return result
+
+
+@eqx.filter_jit
+def _pullback(build, parameters, which, counts, stencil, adjoint):
+    """Transpose a signed region one optical color at a time.
+
+    At color k the row starting at k is the last to contribute to its
+    adjoint. The transpose of that row needs no optical values. The row
+    ending at k now has all its values for the count and trace derivatives.
+    Neither window carries a differentiation tape.
+    """
+    camera, _ = build(parameters)
+    g, s = camera.geometry, camera.sampling
+    knots, bins, indices, weights = stencil
+    rows, width = knots.shape
+    keep = width - 1
+    colors = jnp.concatenate((knots[0, :keep], knots[:, -1]))
+    shape = (width, len(g.apertures_m), 1, *s.pixel().count)
+    zeros = tuple(jnp.zeros(shape) for _ in which)
+    blank = (jax.tree.map(jnp.zeros_like, adjoint), jnp.zeros(7))
+
+    def project(tables, wheel, flux, i):
+        model = eqx.tree_at(lambda m: m.geometry.wheel_rad, camera, wheel)
+        stack = (tables, jnp.zeros((width, 1, 4)))
+        return _row(model, which, blank, stack, bins[i], flux, weights[i])[0]
+
+    def one(carry, k):
+        past, pending, gradients, wheel, spectrum = carry
+
+        def start():
+            # At fixed geometry the image is linear in the optical tables.
+            _, back = jax.vjp(
+                lambda t: project(t, g.wheel_rad, counts[indices[k]], k), zeros
+            )
+            return back(adjoint)[0]
+
+        new = jax.lax.cond(k < rows, start, lambda: zeros)
+        pending = jax.tree.map(lambda a, b: b.at[:keep].add(a), pending, new)
+
+        def sample(p):
+            model, field = build(p)
+            return _sample(model, which, field, 1, colors[k])[0]
+
+        value, back = jax.vjp(sample, parameters)
+        update = back(jax.tree.map(lambda a: a[0], pending))[0]
+        gradients = jax.tree.map(jnp.add, gradients, update)
+        stack = jax.tree.map(lambda a, b: jnp.concatenate((a, b[None])), past, value)
+
+        def end():
+            i = k - keep
+            ix = indices[i]
+            _, back = jax.vjp(
+                lambda w, f: project(stack, w, f, i), g.wheel_rad, counts[ix]
+            )
+            dw, df = back(adjoint)
+            return wheel + dw, spectrum.at[ix].add(df)
+
+        wheel, spectrum = jax.lax.cond(k >= keep, end, lambda: (wheel, spectrum))
+        past, pending = jax.tree.map(lambda a: a[1:], (stack, pending))
+        return (past, pending, gradients, wheel, spectrum), None
+
+    history = jax.tree.map(lambda a: a[1:], zeros)
+    init = (
+        history,
+        history,
+        jax.tree.map(jnp.zeros_like, parameters),
+        jnp.zeros_like(g.wheel_rad),
+        jnp.zeros_like(counts),
+    )
+    (_, _, gradients, wheel, spectrum), _ = jax.lax.scan(
+        one, init, jnp.arange(len(colors))
+    )
+    return gradients, wheel, spectrum
+
+
+class _Patches(eqx.Module):
+    """Detector samples per incident electron on one chip, before clipping."""
+
+    first: Array
+    values: Array = eqx.field(converter=as_bulk_leaf)
+
+
+@eqx.filter_jit
+def _apply(patches, counts, shape):
+    """Weight and scatter in small groups, including the off-chip accounting."""
+    first, values = patches.first, patches.values
+    n = len(counts)
+    batch = min(n, 32)
+
+    def add(state, i):
+        frame, total, beside = state
+        ix = i * batch + jnp.arange(batch)
+        flux = jnp.where((ix < n)[:, None], counts[ix], 0)
+        light = jnp.einsum("bs,bkshw->bkhw", flux, like(values[ix], counts))
+        starts = first[ix]
+        y, x = _pixels(starts, light.shape[-2:])
+        inside = ((y >= 0) & (y < shape[0]))[..., None] & ((x >= 0) & (x < shape[1]))[
+            ..., None, :
+        ]
+        frame = _scatter(frame, starts, light)
+        return (
+            frame,
+            total + light.sum(),
+            beside + jnp.where(inside, 0, light).sum(),
+        ), None
+
+    init = jnp.zeros(shape), jnp.zeros(()), jnp.zeros(())
+    return jax.lax.scan(
+        jax.checkpoint(add, prevent_cse=False), init, jnp.arange(ceil(n / batch))
+    )[0]

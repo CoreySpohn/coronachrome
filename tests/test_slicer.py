@@ -19,6 +19,7 @@ from physicaloptix import SlicerRelay
 from scipy.special import erf
 
 from coronachrome import Chip, Sampling, SlicerSpectrograph, TraceGeometry
+from coronachrome.slicer import _integrate, _pullback, _stencils
 
 pytestmark = pytest.mark.float64_only(reason="coherent diffraction at a slit")
 BAND = Band(4800.0, 4900.0)
@@ -245,3 +246,48 @@ def test_live_field():
                     eqx.Partial(gaussian, c.cells()), bins, jnp.ones((1, 1)), lines=True
                 )
             )
+
+
+@pytest.mark.slow(reason="compile both derivatives of several overlapping stencils")
+def test_rolling_slopes():
+    """Fails if a shared color loses a row or the wheel moves only the profiles.
+
+    Compare the transpose with an independent forward derivative. The
+    asymmetric spacing leaves empty rows and pads the last group.
+    """
+    c = camera(0.1)
+    nm = np.r_[np.linspace(4801.0, 4803.0, 13), 4830.0, 4870.0, 4896.0, 4898.0]
+    stencil = _stencils(np.linspace(4801.0, 4898.0, 10), nm)
+    flux = jnp.arange(1.0, len(nm) + 1.0)[:, None]
+    params = (jnp.asarray(-0.43), c.geometry.wheel_rad, jnp.array([80.0, -80.0]))
+    direction = (
+        jnp.asarray(0.01),
+        jnp.array([2.0, 1.0, -3.0, 0.5]) * 1e-7,
+        jnp.array([-4.0, 1.0]),
+    )
+    adj = (jnp.sin(jnp.arange(90**2).reshape(90, 90)),)
+
+    def build(p):
+        x, wheel, piston = p
+        model = eqx.tree_at(
+            lambda m: (m.geometry.wheel_rad, m.relay.slice_piston_nm),
+            c,
+            (wheel, piston),
+        )
+        return model, eqx.Partial(gaussian, model.cells(), center=x)
+
+    def render(p, counts):
+        model, field = build(p)
+        return _integrate(model, (0,), field, counts, *stencil)[0][0]
+
+    (dx, dw, dz), wheel, df = _pullback(build, params, (0,), flux, stencil, adj)
+    slopes = (dx, dw + wheel, dz)
+    change = jnp.cos(flux)
+    _, tangent = jax.jvp(render, (params, flux), (direction, change))
+    expected = jnp.vdot(adj[0], tangent)
+    got = sum(jax.tree.leaves(jax.tree.map(jnp.vdot, slopes, direction))) + jnp.vdot(
+        change, df
+    )
+    np.testing.assert_allclose(
+        got, expected, rtol=0, atol=ulps(4096, float(abs(tangent).sum()))
+    )
