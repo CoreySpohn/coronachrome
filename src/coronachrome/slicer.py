@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from dataclasses import replace
 from math import ceil, prod
-from typing import TYPE_CHECKING
+from typing import Protocol
 
 import equinox as eqx
 import jax
@@ -31,10 +31,32 @@ _ROUND = 1e-10  # tol: algorithm, independent sums relative to incident power
 _CLIP = 1e-8  # tol: algorithm, maximum fractional charge added after integration
 
 
-if TYPE_CHECKING:
-    from physicaloptix import SlicerRelay as Relay
-else:
-    Relay = eqx.Module
+class Relay(Protocol):
+    """A pupil mirror per slice and one coherent grating transform."""
+
+    mirror_width_m: Array
+    mirror_center_m: Array
+    walk_m: Array
+    slice_piston_nm: Array
+    slice_ramp_nm: Array
+
+    def reimage(self, incident, entrance_rule, exit_rule, wavelength_nm) -> Array:
+        """Propagate weighted entrance amplitudes to the exit quadrature."""
+
+    def grating_field(
+        self,
+        image,
+        exit_rule,
+        registration,
+        wavelength_nm,
+        grating_width_m,
+        shape,
+        pitch_arcsec,
+        stencil,
+        *,
+        batch_size,
+    ) -> tuple[Array, Array, Array]:
+        """Return wave, projected power and power on the finite grid."""
 
 
 class Sampling(eqx.Module):

@@ -354,7 +354,7 @@ class LensletSpectrograph(IndependentSpots):
         Returns:
             A density per square arcsec on ``grid`` with a cutoff.
         """
-        data, nm = self._accept(light, nm, grid, self.band, _CYCLES)
+        data, nm = self.accept(light, nm, grid, self.band, _CYCLES)
         on_lenslets, words = self.collect(data, light.status)
         return self.spread(on_lenslets, words, nm, grid, light.axes)
 

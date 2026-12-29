@@ -29,17 +29,22 @@ from hwoutils.precision import enable_x64
 
 enable_x64()
 
+
 def point(camera, optics, pointing_arcsec, position_arcsec, nm):
     offset = camera.sky_to_slicer(position_arcsec - pointing_arcsec, nm)
     return optics.slicer_field(offset, nm, camera.cells())
 
+
 def build(camera, optics, p):
-    model = eqx.tree_at(lambda c: c.geometry.groove_density_per_nm,
-                        camera, p["density_per_nm"])
+    model = eqx.tree_at(
+        lambda c: c.geometry.groove_density_per_nm, camera, p["density_per_nm"]
+    )
     return model, eqx.Partial(point, model, optics, p["pointing_arcsec"])
 
-parameters = dict(pointing_arcsec=jnp.zeros(2),
-                  density_per_nm=camera.geometry.groove_density_per_nm)
+
+parameters = dict(
+    pointing_arcsec=jnp.zeros(2), density_per_nm=camera.geometry.groove_density_per_nm
+)
 prescription = eqx.Partial(build, camera, optics)
 ```
 
@@ -63,18 +68,22 @@ use `rule = camera.rule(band)`, pass `rule` instead of the array,
 omit `lines=True` and form the plan at `rule.nodes_nm`.
 
 ```python notest
-positions_arcsec = jnp.array([[0.5, 0.], [-0.5, 0.]])
-nm = np.array([4810., 4890.])
-counts = jnp.array([[4000., 0.], [3800., 500.]])
+positions_arcsec = jnp.array([[0.5, 0.0], [-0.5, 0.0]])
+nm = np.array([4810.0, 4890.0])
+counts = jnp.array([[4000.0, 0.0], [3800.0, 500.0]])
 delay_nm = 1e6
 plan = camera.plan(nm, delay_nm)
 fit = SlicerFit(prescription, parameters, positions_arcsec, delay_nm)
 options = dict(lines=True, plan=plan)
 frames, budget = fit.image(nm, counts, **options)
 
+
 def loss(images):
-    return sum(jnp.sum((image - data)**2 / (data + 25.))
-               for image, data in zip(images, observed, strict=True))
+    return sum(
+        jnp.sum((image - data) ** 2 / (data + 25.0))
+        for image, data in zip(images, observed, strict=True)
+    )
+
 
 (value, frames, budget), (dp, de) = fit.value_and_grad(loss, nm, counts, **options)
 ```
@@ -97,13 +106,16 @@ the plan or the optical spacing becomes too coarse, rebuild the plan.
 ## Reuse spectra and try a displacement
 
 ```python notest
-direction = dict(pointing_arcsec=jnp.array([0., .001]),
-                 density_per_nm=parameters["density_per_nm"] * 1e-5)
+direction = dict(
+    pointing_arcsec=jnp.array([0.0, 0.001]),
+    density_per_nm=parameters["density_per_nm"] * 1e-5,
+)
 response = fit.response(nm, counts, directions=(direction,), **options)
 brighter = counts.at[1, 1].multiply(1.2)
 updated, losses = fit.image(nm, brighter, response=response, **options)
-trial, diagnostics = fit.image(nm, brighter, response=response,
-                               steps=jnp.array([.1]), **options)
+trial, diagnostics = fit.image(
+    nm, brighter, response=response, steps=jnp.array([0.1]), **options
+)
 print(diagnostics["trial_sigma"])
 ```
 
