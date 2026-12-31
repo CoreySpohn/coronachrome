@@ -227,6 +227,12 @@ def test_live_field():
     first = draw(c, jnp.asarray(-0.5))
     second = draw(c, jnp.asarray(0.5))
     assert first[:45].sum() > second[:45].sum()
+    # Magnification moves the center onto the left edge. The finite
+    # mirror also loses some of the half Gaussian that enters the slit.
+    scaled = eqx.tree_at(
+        lambda m: m.geometry.image_scale.factors, c, jnp.array([1.25, 1.0])
+    )
+    assert 0.25 < draw(scaled, jnp.asarray(-0.8)).sum() < 0.5
     duplicated = eqx.tree_at(lambda m: m.geometry.chips, c, c.geometry.chips * 2)
     light = gaussian(c.cells(), bins[0])
     with pytest.raises(ValueError, match="chip"):

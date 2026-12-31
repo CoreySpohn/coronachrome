@@ -5,11 +5,39 @@ from math import isqrt
 import equinox as eqx
 import jax
 import jax.numpy as jnp
-from hwoutils.leaves import as_float64, refuse_if, require_range
+from hwoutils.leaves import as_float64, as_float_leaf, refuse_if, require_range
 from jaxtyping import Array, ArrayLike
 from optixstuff.spectral import Band
 
 from coronachrome.places import _terms, rotate
+
+
+class SlicerScale(eqx.Module):
+    """Magnification of the incident image about the rectified origin.
+
+    Positive dimensionless factors are ordered across and along the slices.
+    Unity retains the calibration. Record the origin of the pair in source.
+    Both point offsets and diffraction widths grow with magnification.
+    The slit, relay and detector stay fixed.
+    """
+
+    factors: Array = eqx.field(converter=as_float_leaf, default=(1.0, 1.0))
+    source: str = eqx.field(static=True, default="nominal")
+
+    def __check_init__(self):
+        """Require one positive magnification per axis."""
+        if self.factors.shape != (2,):
+            raise ValueError("give across and along magnifications")
+        require_range("image scale", self.factors, 0, open_low=True)
+
+    def incident(self, x_arcsec: Array, y_arcsec: Array) -> tuple[Array, Array, Array]:
+        """Return input coordinates and field multiplier for slit samples.
+
+        Multiply the complex amplitude by the inverse square root of the
+        area change to conserve incident power before aperture clipping.
+        """
+        across, along = self.factors
+        return x_arcsec / across, y_arcsec / along, 1 / jnp.sqrt(across * along)
 
 
 def _plane(coefficients, x, y):
@@ -98,6 +126,7 @@ class TraceGeometry(eqx.Module):
     diffraction_order: int = eqx.field(static=True)
     grating_width_m: Array = eqx.field(converter=as_float64)
     chips: tuple[Chip, ...]
+    image_scale: SlicerScale = eqx.field(default_factory=SlicerScale)
 
     def __check_init__(self):
         """Check shape and units before tracing rays."""

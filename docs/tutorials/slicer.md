@@ -16,6 +16,29 @@ parameters change the camera and the field together. `SlicerFit` uses
 this same prescription for images, loss gradients and stored responses.
 Enable double precision before building the model.
 
+## Set the image scale
+
+Set `TraceGeometry.image_scale` to a `SlicerScale` with positive,
+dimensionless factors in (across, along) order and a source for the pair.
+Both default to unity. For example, to use a lab calibration before
+building the camera:
+
+```python notest
+from dataclasses import replace
+from coronachrome import SlicerScale
+
+scale = SlicerScale((1.05, 0.98), source="example bench calibration")
+geometry = replace(geometry, image_scale=scale)
+```
+
+The camera magnifies both point offsets and diffraction widths about the
+rectified origin as it samples the entrance field. Keep the input field
+and `sky_to_slicer` offsets in their original units. The amplitude correction
+preserves total power before clipping. A finite slit can still lose light.
+The scale operation supports either precision. On a sampled Gaussian grid,
+float32 coordinates and amplitude agreed with float64 to within three
+float32 epsilons of each output peak. The full camera needs float64.
+
 ## Connect your optics
 
 Suppose `camera` is your spectrograph and `optics` is a scalar

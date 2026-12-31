@@ -204,6 +204,7 @@ class SlicerSpectrograph(AbstractCamera):
     def sky_to_slicer(self, offset_arcsec: ArrayLike, nm: ArrayLike) -> Array:
         """Rectify a V2,V3 offset from the IFU reference at midband, in arcsec.
 
+        Return pre-magnification coordinates for the incident field.
         Positive offsets move the source. Subtract a positive pointing.
         Interpolate the scale at the physical slice centers for continuity.
         """
@@ -232,9 +233,8 @@ class SlicerSpectrograph(AbstractCamera):
             at, speed = jax.jvp(source, (nm,), (jnp.ones_like(nm),))
             return abs(at - nm * speed).max(0)
 
-        return (abs(centers) + size / 2).max(0) + jax.vmap(reach)(
-            jnp.linspace(b.low_nm, b.high_nm, 65)
-        ).max(0)
+        extent = (abs(centers) + size / 2).max(0) / self.geometry.image_scale.factors
+        return extent + jax.vmap(reach)(jnp.linspace(b.low_nm, b.high_nm, 65)).max(0)
 
     def _delay_nm(self):
         r = self.relay
@@ -260,10 +260,13 @@ class SlicerSpectrograph(AbstractCamera):
         entrance, size, exit_center = g._layout()
         frequency = arcsec_to_lambda_d(1, nm, 1)
         width = r.mirror_width_m + 2 * abs(r.mirror_center_m)
-        needed = jnp.maximum(width * frequency, 1 / grid.step)
+        needed = jnp.maximum(width * frequency, 1 / (grid.step * g.image_scale.factors))
         u, v, root = _quadrature(size, entrance, needed, s.slice_quadrature)
-        x, _ = grid.unit_to_pixel(u + entrance[:, :1], jnp.zeros_like(u))
-        _, y = grid.unit_to_pixel(jnp.zeros_like(v), v + entrance[:, 1:])
+        a, b, amplitude = g.image_scale.incident(
+            u + entrance[:, :1], v + entrance[:, 1:]
+        )
+        x, _ = grid.unit_to_pixel(a, jnp.zeros_like(u))
+        _, y = grid.unit_to_pixel(jnp.zeros_like(v), b)
         margin = s.intensity_points // 2 + 2
         read = ShortRead(
             s.entrance_cycles, grid.shape, points=s.intensity_points, margin=margin
@@ -284,7 +287,9 @@ class SlicerSpectrograph(AbstractCamera):
         width = r.mirror_width_m + 2 * abs(r.mirror_center_m + r.walk_m)
         needed = jnp.maximum(width * frequency, bandwidth)
         exit_rule = _quadrature(size, exit_center, needed, s.slit_quadrature)
-        slit = r.reimage(incident * root[:, None], (u, v, root), exit_rule, nm)
+        slit = r.reimage(
+            incident * root[:, None] * amplitude, (u, v, root), exit_rule, nm
+        )
         return slit, exit_rule, g._registration(exit_rule, exit_center)
 
     def _waves(self, field, nm):

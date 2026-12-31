@@ -6,13 +6,52 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from hwoutils import PrecisionError
-from hwoutils.testing import ulps
+from hwoutils.testing import assert_precision_closed, precision_pair, ulps
 from jax.test_util import check_grads
 from optixstuff.spectral import Band
 
-from coronachrome import Chip, TraceGeometry
+from coronachrome import Chip, SlicerScale, TraceGeometry
 from coronachrome.cube import _scatter
 from coronachrome.slicer import _finish, _stencils, _windows
+
+
+def test_image_scale(precision):
+    """Fails if magnification swaps axes, detaches a scale or creates light.
+
+    Sample a separable Gaussian at eight or more points per sigma, with
+    tails beyond ten sigma. Allow 128 ulps for the sums and their slopes.
+    """
+    axis = jnp.arange(-160, 161, dtype=precision) / 10
+    step = jnp.array([0.5, -0.25], dtype=precision)
+    factors = jnp.array([1.25, 0.9], dtype=precision)
+
+    def moments(scale):
+        x, y, amplitude = scale.incident(axis, axis)
+        px, py = jnp.exp(-0.5 * (x - step[0]) ** 2), jnp.exp(-0.5 * (y - step[1]) ** 2)
+        center = jnp.stack([axis @ px / px.sum(), axis @ py / py.sum()])
+        flux = amplitude**2 * px.sum() * py.sum() / (200 * np.pi)
+        return jnp.append(center, flux)
+
+    def scaled(values):
+        return moments(SlicerScale(values, "synthetic"))
+
+    tol = ulps(128, jnp.asarray(1.0, dtype=precision))
+    np.testing.assert_allclose(moments(SlicerScale()), [*step, 1], atol=tol, rtol=0)
+    np.testing.assert_allclose(
+        scaled(factors), [*(step * factors), 1], atol=tol, rtol=0
+    )
+    np.testing.assert_allclose(
+        jax.jacrev(scaled)(factors),
+        jnp.pad(jnp.diag(step), ((0, 1), (0, 0))),
+        atol=tol,
+        rtol=0,
+    )
+    if precision == np.float64:
+        args = (SlicerScale(factors, "synthetic"), axis, axis)
+        assert_precision_closed(SlicerScale.incident, *jax.tree.map(jnp.float32, args))
+        # basis="spike": four times the observed 7.2e-8, rounded up.
+        precision_pair(SlicerScale.incident, args, bound=3 * np.finfo(np.float32).eps)
+        check_grads(scaled, (factors,), order=2, eps=1e-4, atol=1e-4, rtol=1e-4)
 
 
 @pytest.fixture(scope="module")
